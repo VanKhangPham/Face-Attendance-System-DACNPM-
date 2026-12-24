@@ -9,6 +9,6 @@ import org.springframework.web.bind.annotation.RestControllerAdvice;
 public class SchoolErrors {
     @ExceptionHandler(DataIntegrityViolationException.class)
     ResponseEntity<Map<String, String>> conflict() {
-        return ResponseEntity.status(409).body(Map.of("error", "Duplicate code, membership or referenced record"));
+        return ResponseEntity.status(409).body(Map.of("error", "Mã đã tồn tại hoặc dữ liệu đang được sử dụng ở nơi khác"));
     }
 }

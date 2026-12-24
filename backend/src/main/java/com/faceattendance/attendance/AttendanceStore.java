@@ -17,7 +17,12 @@ public class AttendanceStore {
     public record Session(long id, long classId, String title, Instant openedAt, Instant closedAt, int lateAfterMinutes) {}
     public record Record(long id, long sessionId, long studentId, String studentCode, Instant recordedAt, String status, double cosine) {}
     public record Page<T>(List<T> items, int page, int size, long totalElements) {}
-    public record Outcome(String status, boolean attendanceRecorded, Record record, Double cosine, boolean demo) {}
+    public record Outcome(String status, boolean attendanceRecorded, Record record, Double cosine, boolean demo,
+                          Integer confirmedFrames, Integer requiredFrames) {
+        public Outcome(String status, boolean attendanceRecorded, Record record, Double cosine, boolean demo) {
+            this(status, attendanceRecorded, record, cosine, demo, null, null);
+        }
+    }
     private Session sessionRow(ResultSet rs, int row) throws SQLException {
         var closed = rs.getTimestamp("closed_at");
         return new Session(rs.getLong("id"), rs.getLong("class_id"), rs.getString("title"),
@@ -30,6 +35,11 @@ public class AttendanceStore {
     private static ResponseStatusException missing() { return new ResponseStatusException(HttpStatus.NOT_FOUND, "Record not found"); }
     public Session get(long id) {
         return jdbc.query("SELECT * FROM attendance_sessions WHERE id = ?", this::sessionRow, id).stream().findFirst().orElseThrow(AttendanceStore::missing);
+    }
+    /** Session title and class code, for the audit log. */
+    public String describe(long id) {
+        return jdbc.queryForObject("SELECT s.title || ' (' || c.class_code || ' - ' || c.name || ')' FROM attendance_sessions s "
+                + "JOIN classes c ON c.id = s.class_id WHERE s.id = ?", String.class, id);
     }
     public Session requireOpen(long id) { var session = get(id); checkOpen(session); return session; }
     private static void checkOpen(Session session) {
@@ -97,14 +107,23 @@ public class AttendanceStore {
         if (membership.isEmpty()) {
             return new Outcome("student_not_in_class", false, null, null, true);
         }
-        String finalStatus = "LATE".equalsIgnoreCase(status) ? "LATE" : "PRESENT";
-        jdbc.update("INSERT INTO attendance_records (session_id, student_id, recorded_at, status, cosine) "
-                        + "VALUES (?, ?, clock_timestamp(), ?, 1.0) ON CONFLICT (session_id, student_id) "
-                        + "DO UPDATE SET status = EXCLUDED.status, recorded_at = clock_timestamp()",
-                id, studentId, finalStatus);
+        // A correction changes only the status, so the arrival time and recognition score stay as evidence.
+        jdbc.update("INSERT INTO attendance_records AS r (session_id, student_id, recorded_at, status, cosine) "
+                        + "VALUES (?, ?, clock_timestamp(), COALESCE(?::text, CASE WHEN clock_timestamp() > ?::timestamptz "
+                        + "+ (? * INTERVAL '1 minute') THEN 'LATE' ELSE 'PRESENT' END), 1.0) "
+                        + "ON CONFLICT (session_id, student_id) DO UPDATE SET status = COALESCE(?::text, r.status)",
+                id, studentId, status, session.openedAt().toString(), session.lateAfterMinutes(), status);
         Record record = jdbc.query("SELECT r.*, s.student_code FROM attendance_records r JOIN students s ON s.id = r.student_id "
                 + "WHERE r.session_id = ? AND r.student_id = ?", this::recordRow, id, studentId).getFirst();
         return new Outcome("recorded", true, record, 1.0, true);
+    }
+    @Transactional
+    /** Returns the student code. */
+    public String deleteRecord(long id, long studentId) {
+        checkOpen(lock(id));
+        return jdbc.queryForList("DELETE FROM attendance_records r USING students s WHERE s.id = r.student_id "
+                + "AND r.session_id = ? AND r.student_id = ? RETURNING s.student_code", String.class, id, studentId)
+                .stream().findFirst().orElseThrow(AttendanceStore::missing);
     }
     static void validatePage(int page, int size) {
         if (page < 0 || page > 1_000_000 || size < 1 || size > 100) throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Invalid page or size");
@@ -125,19 +144,28 @@ public class AttendanceStore {
         return new Page<>(items, page, size, count == null ? 0 : count);
     }
 
-    public Page<Session> allSessions(int page, int size) {
+    /** teacherId limits results to that teacher's classes; null means every class. */
+    public Page<Session> allSessions(int page, int size, Long teacherId) {
         validatePage(page, size);
-        var items = jdbc.query("SELECT * FROM attendance_sessions ORDER BY id DESC LIMIT ? OFFSET ?",
-                this::sessionRow, size, (long) page * size);
-        Long count = jdbc.queryForObject("SELECT count(*) FROM attendance_sessions", Long.class);
+        String scope = teacherId == null ? "" : " WHERE class_id IN (SELECT class_id FROM class_teachers WHERE user_id = ?)";
+        List<Object> args = new java.util.ArrayList<>();
+        if (teacherId != null) args.add(teacherId);
+        Long count = jdbc.queryForObject("SELECT count(*) FROM attendance_sessions" + scope, Long.class, args.toArray());
+        args.add(size);
+        args.add((long) page * size);
+        var items = jdbc.query("SELECT * FROM attendance_sessions" + scope + " ORDER BY id DESC LIMIT ? OFFSET ?",
+                this::sessionRow, args.toArray());
         return new Page<>(items, page, size, count == null ? 0 : count);
     }
 
-    public ReportController.AttendanceReport getAttendanceReport(Long classId, String fromStr, String toStr) {
+    public ReportController.AttendanceReport getAttendanceReport(Long classId, String fromStr, String toStr, Long teacherId) {
         Long countStudents;
         if (classId != null && classId > 0) {
             countStudents = jdbc.queryForObject(
                     "SELECT count(*) FROM class_students WHERE class_id = ?", Long.class, classId);
+        } else if (teacherId != null) {
+            countStudents = jdbc.queryForObject("SELECT count(DISTINCT student_id) FROM class_students "
+                    + "WHERE class_id IN (SELECT class_id FROM class_teachers WHERE user_id = ?)", Long.class, teacherId);
         } else {
             countStudents = jdbc.queryForObject(
                     "SELECT count(DISTINCT student_id) FROM class_students", Long.class);
@@ -145,13 +173,17 @@ public class AttendanceStore {
         long totalStudents = countStudents != null ? countStudents : 0L;
 
         StringBuilder sessionSql = new StringBuilder(
-                "SELECT s.id, s.class_id, c.class_code, s.title, s.opened_at, s.closed_at, " +
+                "SELECT s.id, s.class_id, c.class_code, c.name AS class_name, s.title, s.opened_at, s.closed_at, " +
                 "(SELECT count(*) FROM class_students cs WHERE cs.class_id = s.class_id) AS class_student_count " +
                 "FROM attendance_sessions s JOIN classes c ON c.id = s.class_id WHERE 1=1 ");
         List<Object> params = new java.util.ArrayList<>();
         if (classId != null && classId > 0) {
             sessionSql.append("AND s.class_id = ? ");
             params.add(classId);
+        }
+        if (teacherId != null) {
+            sessionSql.append("AND s.class_id IN (SELECT class_id FROM class_teachers WHERE user_id = ?) ");
+            params.add(teacherId);
         }
         java.time.ZoneId zone = java.time.ZoneId.systemDefault();
         if (fromStr != null && !fromStr.isBlank()) {
@@ -174,6 +206,7 @@ public class AttendanceStore {
                 long id,
                 long classId,
                 String classCode,
+                String className,
                 String title,
                 Instant openedAt,
                 Instant closedAt,
@@ -186,6 +219,7 @@ public class AttendanceStore {
                     rs.getLong("id"),
                     rs.getLong("class_id"),
                     rs.getString("class_code"),
+                    rs.getString("class_name"),
                     rs.getString("title"),
                     rs.getTimestamp("opened_at").toInstant(),
                     closedTs == null ? null : closedTs.toInstant(),
@@ -195,6 +229,7 @@ public class AttendanceStore {
 
         List<ReportController.SessionBar> sessionBars = new java.util.ArrayList<>();
         List<ReportController.ReportRecord> allRecords = new java.util.ArrayList<>();
+        List<ReportController.Absence> absences = new java.util.ArrayList<>();
 
         long sumPresent = 0;
         long sumLate = 0;
@@ -220,9 +255,11 @@ public class AttendanceStore {
                         String method = (cos >= 0.9999) ? "Thủ công" : "Nhận diện khuôn mặt";
                         return new ReportController.ReportRecord(
                                 rs.getLong("id"),
+                                s.id(),
                                 rs.getString("student_code"),
                                 rs.getString("full_name"),
                                 rs.getString("class_code"),
+                                s.className(),
                                 rs.getString("session_title"),
                                 rs.getTimestamp("recorded_at").toInstant(),
                                 rs.getString("status"),
@@ -254,6 +291,15 @@ public class AttendanceStore {
             sumPending += sessionPending;
             expectedTotal += sessionTotalStudents;
             allRecords.addAll(records);
+            if (sessionAbsent > 0) {
+                absences.addAll(jdbc.query("SELECT st.id, st.student_code, st.full_name FROM class_students cs "
+                                + "JOIN students st ON st.id = cs.student_id WHERE cs.class_id = ? AND NOT EXISTS "
+                                + "(SELECT 1 FROM attendance_records r WHERE r.session_id = ? AND r.student_id = st.id) "
+                                + "ORDER BY st.student_code",
+                        (rs, row) -> new ReportController.Absence(s.id(), rs.getLong("id"), rs.getString("student_code"),
+                                rs.getString("full_name"), s.classCode(), s.className(), s.title()),
+                        s.classId(), s.id()));
+            }
 
             double rate = sessionTotalStudents > 0 ? (attended * 100.0 / sessionTotalStudents) : 0.0;
             rate = Math.min(100.0, Math.round(rate * 10.0) / 10.0);
@@ -262,6 +308,7 @@ public class AttendanceStore {
                     s.id(),
                     s.title(),
                     s.classCode(),
+                    s.className(),
                     s.openedAt(),
                     s.closedAt(),
                     isClosed,
@@ -301,7 +348,8 @@ public class AttendanceStore {
                 absentRate,
                 pendingRate,
                 sessionBars,
-                allRecords
+                allRecords,
+                absences
         );
     }
 }

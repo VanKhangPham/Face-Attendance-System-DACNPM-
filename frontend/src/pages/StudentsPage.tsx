@@ -13,6 +13,8 @@
 import { useEffect, useState } from 'react'
 import {
   addStudent,
+  deleteStudent,
+  deleteStudentFace,
   updateStudent,
   getClasses,
   getClassMembers,
@@ -140,6 +142,24 @@ export default function StudentsPage() {
     }
   }
 
+  async function handleDelete(student: Student, faceOnly: boolean) {
+    const name = `${student.fullName} (${student.studentCode})`
+    const question = faceOnly
+      ? `Xóa dữ liệu khuôn mặt của ${name}? Sinh viên sẽ phải đăng ký lại để điểm danh bằng camera.`
+      : `Xóa sinh viên ${name} cùng dữ liệu khuôn mặt? Không thể hoàn tác.`
+    if (!window.confirm(question)) return
+    setErrorMsg(null)
+    try {
+      await (faceOnly ? deleteStudentFace(student.id) : deleteStudent(student.id))
+      setSuccessMsg(faceOnly ? `Đã xóa dữ liệu khuôn mặt của ${name}` : `Đã xóa ${name}`)
+      loadData()
+      setTimeout(() => setSuccessMsg(null), 3000)
+    } catch (err) {
+      setErrorMsg(isApiError(err) ? err.message : 'Không thể xóa')
+      setTimeout(() => setErrorMsg(null), 7000)
+    }
+  }
+
   async function handleUpdateStudent(e: React.FormEvent) {
     e.preventDefault()
     if (!editingStudent || !editFullName.trim()) return
@@ -230,9 +250,9 @@ export default function StudentsPage() {
             className="filter-select"
           >
             <option value="ALL">Tất cả lớp</option>
-            {classes.map((c) => (
-              <option key={c.id} value={c.classCode}>
-                {c.classCode}
+            {[...new Set(classes.map((c) => c.classCode))].map((code) => (
+              <option key={code} value={code}>
+                {code}
               </option>
             ))}
           </select>
@@ -292,7 +312,7 @@ export default function StudentsPage() {
                       {enrolledClasses.length > 0 ? (
                         <span className="class-pill-tag">{enrolledClasses.join(', ')}</span>
                       ) : (
-                        <span style={{ color: '#94a3b8', fontSize: '12px' }}>Chưa phân lớp</span>
+                        <span style={{ color: '#94a3b8', fontSize: '12px' }}>{isAdmin ? 'Chưa phân lớp' : 'Không thuộc lớp của bạn'}</span>
                       )}
                     </td>
                     <td>
@@ -308,14 +328,37 @@ export default function StudentsPage() {
                     </td>
                     <td>
                       {hasFace ? (
+                        <>
                         <span className="status-badge-green">
                           <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="3">
                             <polyline points="20 6 9 17 4 12" />
                           </svg>
                           Đã đăng ký
                         </span>
+                        {isAdmin && (
+                          <button
+                            type="button"
+                            className="link-register-face"
+                            style={{ color: '#dc2626' }}
+                            onClick={() => handleDelete(student, true)}
+                          >
+                            Xóa khuôn mặt
+                          </button>
+                        )}
+                        </>
                       ) : (
-                        <span className="status-badge-gray">Chưa đăng ký</span>
+                        <>
+                          <span className="status-badge-gray">Chưa đăng ký</span>
+                          {isAdmin && (
+                            <button
+                              type="button"
+                              className="link-register-face"
+                              onClick={() => setSelectedStudentForFace(student)}
+                            >
+                              Đăng ký ngay
+                            </button>
+                          )}
+                        </>
                       )}
                     </td>
                     <td style={{ textAlign: 'center' }}>
@@ -324,7 +367,7 @@ export default function StudentsPage() {
                           {/* Nút camera đăng ký khuôn mặt */}
                           <button
                             className="table-action-icon-btn blue-action"
-                            title={hasFace ? 'Cập nhật / Chụp lại khuôn mặt' : 'Đăng ký khuôn mặt'}
+                            title={hasFace ? 'Cập nhật khuôn mặt' : 'Đăng ký khuôn mặt'}
                             onClick={() => setSelectedStudentForFace(student)}
                           >
                             <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
@@ -346,6 +389,14 @@ export default function StudentsPage() {
                               <path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7" />
                               <path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z" />
                             </svg>
+                          </button>
+                          <button
+                            className="table-action-icon-btn red-action"
+                            title="Xóa sinh viên"
+                            aria-label={`Xóa sinh viên ${student.studentCode}`}
+                            onClick={() => handleDelete(student, false)}
+                          >
+                            ✕
                           </button>
                         </div>
                       ) : (
@@ -511,10 +562,12 @@ export default function StudentsPage() {
       {selectedStudentForFace && (
         <FaceRegistrationModal
           student={selectedStudentForFace}
+          classNameStr={studentClassMap[selectedStudentForFace.id]?.join(', ')}
+          alreadyRegistered={registeredFaces.includes(selectedStudentForFace.studentCode)}
           onClose={() => setSelectedStudentForFace(null)}
           onSuccess={() => {
             setSelectedStudentForFace(null)
-            setSuccessMsg(`Đã đăng ký 20 ảnh khuôn mặt cho ${selectedStudentForFace.fullName} (${selectedStudentForFace.studentCode}) thành công!`)
+            setSuccessMsg(`Đã đăng ký khuôn mặt cho ${selectedStudentForFace.fullName} (${selectedStudentForFace.studentCode}) thành công!`)
             loadData()
             setTimeout(() => setSuccessMsg(null), 3000)
           }}

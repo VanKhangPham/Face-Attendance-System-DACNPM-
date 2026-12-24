@@ -322,7 +322,10 @@ Cùng header X-API-Key; Content-Type application/json. Nội dung gồm:
 }
 ```
 
-Ví dụ chỉ minh họa một phần tử: request thật phải có 15–25 ảnh khác nhau,
+Trường "source" là "camera" (mặc định, 15–25 ảnh) hoặc "upload" (1–25 ảnh PNG/JPEG).
+Với upload, chỉ một ảnh không đạt hoặc các ảnh có vẻ khác người là từ chối cả bộ.
+Ít ảnh thì nhận diện kém ổn định hơn; nên gửi 3–5 ảnh khác góc và ánh sáng.
+Ví dụ chỉ minh họa một phần tử: các ảnh phải khác nhau,
 tổng JSON tối đa 20 MiB, mỗi ảnh tối đa 5 MiB, mỗi chiều tối đa 4096 pixel.
 Gửi ảnh gốc có mặt đủ lớn, không gửi lại ảnh 112×112 đã căn chỉnh làm nguồn
 đăng ký mới. Mọi ảnh phải có đúng một mặt và vượt kiểm tra chất lượng.

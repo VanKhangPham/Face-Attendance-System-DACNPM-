@@ -118,11 +118,10 @@ Endpoints:
 - Các API chưa được khai báo đều bị chặn, chưa bật CORS.
 
 Token ký HS256, có issuer và hạn dùng 15 phút (validator cho phép lệch đồng hồ
-nhỏ mặc định). Không có refresh token/logout endpoint ở bước này; client xóa
-token để đăng xuất. Mỗi request xác thực đọc lại user và role trong DB,
+nhỏ mặc định). POST /api/auth/refresh đổi token còn hạn lấy token mới; giao diện gọi
+định kỳ khi đang mở. Không có logout endpoint; client xóa token để đăng xuất. Mỗi request xác thực đọc lại user và role trong DB,
 nên tài khoản bị disable hoặc đổi quyền có hiệu lực ở request sau.
-Chưa có chức năng tạo tài khoản giảng viên qua API; role TEACHER hiện được
-kiểm tra bằng tests, sẽ thêm luồng quản lý tài khoản trong bước riêng.
+ADMIN tạo tài khoản giảng viên qua POST /api/admin/teachers.
 Chưa có chống dò mật khẩu/rate limit hoặc triển khai public; giữ localhost.
 
 ## Quản lý sinh viên và lớp (Admin)
@@ -142,15 +141,19 @@ thêm thành viên hai lần để kiểm tra không trùng, đọc danh sách, 
 bỏ thành viên và xóa bản ghi thử. Nó không sửa SV001, tài khoản admin hoặc ảnh
 đăng ký. Nếu cleanup lỗi, script in ID cần kiểm tra; không tuyên bố dữ liệu đã xóa.
 
-Các endpoint cần Bearer JWT của ADMIN; TEACHER hiện bị chặn khỏi quản lý toàn bộ
-danh sách, chưa có phân công giảng viên/lớp ở bước này.
+ADMIN dùng được mọi lớp. TEACHER chỉ xem, sửa, điểm danh và xem báo cáo của lớp được
+phân công (bảng class_teachers, migration V4); lớp khác trả 403. TEACHER tạo lớp thì tự
+được phân công lớp đó. Chỉ ADMIN thêm/sửa/xóa sinh viên và phân công giảng viên.
 
 - GET/POST /api/students: danh sách/tạo; JSON tạo gồm studentCode, fullName.
 - GET/PUT/DELETE /api/students/{id}: xem/sửa tên/xóa; PUT chỉ nhận fullName.
-- GET/POST /api/classes: danh sách/tạo; JSON tạo gồm classCode, name.
+- GET/POST /api/classes: danh sách/tạo; JSON tạo gồm classCode, name (tên môn học).
+  Một mã lớp có thể có nhiều môn: mỗi bản ghi là một cặp mã lớp + môn học (migration V6).
 - GET/PUT/DELETE /api/classes/{id}: xem/sửa tên/xóa; PUT chỉ nhận name.
 - GET /api/classes/{id}/students: danh sách sinh viên của lớp.
 - PUT/DELETE /api/classes/{classId}/students/{studentId}: thêm/bỏ thành viên.
+- GET /api/classes/{id}/teachers; PUT/DELETE /api/classes/{id}/teachers/{userId}: phân công.
+- DELETE /api/students/{id}/face: chỉ xóa dữ liệu khuôn mặt.
 
 id trong URL là số ID PostgreSQL, khác studentCode dùng để liên kết AI (SV001).
 Các GET danh sách hỗ trợ page từ 0, size 1–100 (mặc định 20), sắp xếp theo ID.
@@ -161,17 +164,19 @@ Không cho đổi mã sau khi tạo, tránh lệch dữ liệu khuôn mặt. Tê
 
 201: tạo thành công; 204: xóa/thêm/bỏ thành viên thành công; 400: input sai;
 401: chưa đăng nhập/token sai; 403: thiếu quyền; 404: không có ID;
-409: mã trùng hoặc bản ghi còn được lớp tham chiếu. Xóa lớp/sinh viên có thành
+409: mã sinh viên trùng, lớp đã có môn học cùng tên, hoặc bản ghi còn được lớp tham chiếu. Xóa lớp/sinh viên có thành
 viên trả 409; cần bỏ quan hệ trước, không âm thầm xóa liên kết.
 PUT thành viên lặp lại tuần tự không tạo trùng; xung đột đồng thời có thể trả 409.
-Backend chưa tự đồng bộ/xóa ảnh hay embeddings trong AI Service.
+Xóa sinh viên cũng xóa ảnh và embeddings; nếu AI Service không phản hồi thì không xóa gì (503).
 
 ## Phiên điểm danh và kết nối FastAPI — demo cục bộ
 
 Migration V3 thêm attendance_sessions và attendance_records, giữ nguyên bảng cũ.
 Mỗi lớp có tối đa một phiên chưa đóng. Mỗi cặp session_id/student_id chỉ có một
 bản ghi, có unique constraint ở PostgreSQL và INSERT ON CONFLICT để chống trùng.
-Chưa có phân công giảng viên/lớp nên các API phiên hiện chỉ dành cho ADMIN.
+API phiên dành cho ADMIN và giảng viên được phân công lớp đó.
+Điểm danh chỉ được ghi sau 3 khung hình liên tiếp cùng một sinh viên từ cùng camera
+(chỉnh trong Quản trị hệ thống > Cài đặt chung); trước đó trả status "confirming". Đây không phải liveness.
 
 Dừng các server cũ trước khi chạy lại để tránh trùng cổng và khóa AI cũ.
 Chạy các lệnh từ thư mục gốc dự án:
@@ -207,7 +212,7 @@ Script in lệnh camera với ID phiên thật, ví dụ:
 .\ai-service\.venv\Scripts\python.exe .\ai-service\attendance_webcam.py --session-id 1 --consent
 ```
 
-Nhập mật khẩu ĐĂNG NHẬP admin. SPACE gửi một ảnh camera → Backend → FastAPI.
+Nhập mật khẩu ĐĂNG NHẬP admin. SPACE gửi tối đa 5 ảnh liên tiếp → Backend → FastAPI.
 Không nhập mã sinh viên/điểm cosine từ client để ghi điểm danh. Backend chỉ lấy
 mã từ AI, kiểm tra sinh viên trong PostgreSQL và thuộc lớp của phiên đang mở.
 Không giữ transaction/khóa database trong lúc chờ AI; khóa và kiểm tra lại phiên
@@ -234,12 +239,21 @@ Q/Esc thoát camera. Không lưu ảnh request hoặc embeddings trong attendanc
 ```
 
 Endpoints (đều cần Bearer JWT ADMIN):
-- POST /api/attendance-sessions: JSON classId, title, lateAfterMinutes (0–180, bắt buộc).
+- POST /api/attendance-sessions: JSON classId, title, lateAfterMinutes (0–180; bỏ trống thì dùng cài đặt chung).
 - GET /api/attendance-sessions?classId=...&page=0&size=20: danh sách phiên của lớp.
 - GET /api/attendance-sessions/{id}: chi tiết.
 - POST /api/attendance-sessions/{id}/close: đóng; gọi lại giữ nguyên closedAt.
 - GET /api/attendance-sessions/{id}/records?page=0&size=20: danh sách bản ghi.
+- POST /api/attendance-sessions/{id}/manual-record: JSON studentCode, status (tùy chọn PRESENT/LATE).
+  Bỏ trống status: tự tính đi muộn theo lateAfterMinutes. Gửi status cho sinh viên đã có bản ghi: chỉ sửa trạng thái, giữ giờ ghi nhận.
+- DELETE /api/attendance-sessions/{id}/records/{studentId}: hủy điểm danh nhầm, chỉ khi phiên đang mở (409 nếu đã đóng).
 - POST /api/attendance-sessions/{id}/recognize: body JPEG/PNG thô, tối đa 5 MiB.
+
+Quản trị (chỉ ADMIN):
+- GET/PUT /api/admin/settings: JSON defaultLateMinutes (0–180), confirmFrames (1–10); có hiệu lực ngay.
+- GET /api/admin/ai-status: AI Service có phản hồi không và ngưỡng nhận diện đang dùng.
+- GET /api/admin/audit-logs?page=0&size=20&username=&action=&from=yyyy-mm-dd&to=yyyy-mm-dd: nhật ký, mới nhất trước.
+  Lượt điểm danh bằng camera không ghi vào nhật ký vì đã có trong attendance_records.
 
 409: phiên đóng hoặc lớp đã có phiên mở. 502: sai khóa AI/lỗi response AI.
 503: AI đang bận hoặc Backend chưa cấu hình khóa. 504: kết nối AI lỗi/timeout.

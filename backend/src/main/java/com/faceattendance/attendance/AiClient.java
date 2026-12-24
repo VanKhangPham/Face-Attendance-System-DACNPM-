@@ -99,7 +99,8 @@ public class AiClient {
 
     public record RegisterPayload(@JsonProperty("student_id") String studentId,
                                   boolean consent,
-                                  List<RegisterImage> images) {}
+                                  List<RegisterImage> images,
+                                  String source) {}
 
     @JsonIgnoreProperties(ignoreUnknown = true)
     public record RegisterResult(String status,
@@ -109,6 +110,19 @@ public class AiClient {
 
     @JsonIgnoreProperties(ignoreUnknown = true)
     public record RegisteredList(List<String> identities) {}
+
+    /** threshold is null when the AI service is offline or too old to report it. */
+    @JsonIgnoreProperties(ignoreUnknown = true)
+    public record Health(@JsonProperty(access = JsonProperty.Access.READ_ONLY) boolean online, Double threshold) {}
+
+    public Health health() {
+        try {
+            var result = http.get().uri("/health").retrieve().body(Health.class);
+            return new Health(true, result == null ? null : result.threshold());
+        } catch (RestClientException error) {
+            return new Health(false, null);
+        }
+    }
 
     public List<String> listRegistered() {
         if (key.isBlank()) return List.of();
@@ -123,10 +137,21 @@ public class AiClient {
         }
     }
 
-    public RegisterResult register(String studentCode, boolean consent, List<RegisterImage> images) {
+    /** Removes stored face data. Succeeds when there was none, so it is safe to repeat. */
+    public void deleteRegistration(String studentCode) {
         if (key.isBlank()) throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE, "AI_API_KEY not configured");
         try {
-            var payload = new RegisterPayload(studentCode, consent, images);
+            http.delete().uri("/registrations/{id}", studentCode).header("X-API-Key", key).retrieve().toBodilessEntity();
+        } catch (RestClientException error) {
+            throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE,
+                    "Không xóa được dữ liệu khuôn mặt vì AI Service không phản hồi. Hãy kiểm tra AI Service rồi thử lại.");
+        }
+    }
+
+    public RegisterResult register(String studentCode, boolean consent, List<RegisterImage> images, String source) {
+        if (key.isBlank()) throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE, "AI_API_KEY not configured");
+        try {
+            var payload = new RegisterPayload(studentCode, consent, images, source);
             return http.post().uri("/registrations")
                     .header("X-API-Key", key)
                     .contentType(MediaType.APPLICATION_JSON)

@@ -1,10 +1,34 @@
-"""Manual demo: SPACE sends a frame to Spring Boot and may record attendance."""
+"""Manual demo: SPACE sends up to 5 frames to Spring Boot and may record attendance."""
 import argparse
 import getpass
 import json
 
 import cv2
 import requests
+
+
+def submit_until_confirmed(camera, session_id, base, token):
+    """Backend records only after several consecutive frames match the same student."""
+    for _ in range(5):
+        ok, frame = camera.read()
+        if not ok or frame is None:
+            print('Cannot read camera frame.')
+            return
+        ok, encoded = cv2.imencode('.jpg', frame)
+        if not ok:
+            print('Cannot encode frame.')
+            return
+        response = requests.post(f'{base}/attendance-sessions/{session_id}/recognize',
+                                 data=encoded.tobytes(), headers={'Content-Type': 'image/jpeg',
+                                 'Authorization': 'Bearer ' + token}, timeout=(3, 40))
+        print(f'HTTP {response.status_code}')
+        print(json.dumps(response.json(), indent=2, ensure_ascii=False))
+        if response.status_code == 401:
+            print('Token expired/invalid. Exit and restart this program to log in again.')
+        if response.status_code == 409:
+            print('Session may be closed. Check the session before trying again.')
+        if response.status_code != 200 or response.json().get('status') != 'confirming':
+            return
 
 
 def main():
@@ -33,7 +57,7 @@ def main():
         if not camera.isOpened():
             print('Cannot open camera; close other webcam apps or try --backend msmf.')
             return 1
-        print('SPACE submits one image. This can save DEMO attendance in PostgreSQL.')
+        print('SPACE submits up to 5 frames; hold still until confirmed. This can save DEMO attendance in PostgreSQL.')
         print('Results appear in this terminal. No webcam image is saved by this client.')
         while True:
             ok, frame = camera.read()
@@ -46,20 +70,8 @@ def main():
                 break
             if pressed != 32:
                 continue
-            ok, encoded = cv2.imencode('.jpg', frame)
-            if not ok:
-                print('Cannot encode frame.')
-                continue
             try:
-                response = requests.post(f'{base}/attendance-sessions/{args.session_id}/recognize',
-                                         data=encoded.tobytes(), headers={'Content-Type': 'image/jpeg',
-                                         'Authorization': 'Bearer ' + token}, timeout=(3, 40))
-                print(f'HTTP {response.status_code}')
-                print(json.dumps(response.json(), indent=2, ensure_ascii=False))
-                if response.status_code == 401:
-                    print('Token expired/invalid. Exit and restart this program to log in again.')
-                if response.status_code == 409:
-                    print('Session may be closed. Check the session before trying again.')
+                submit_until_confirmed(camera, args.session_id, base, token)
             except (requests.RequestException, ValueError) as error:
                 print(f'Request failed: {error}. Check both Backend and AI Service.')
     except KeyboardInterrupt:

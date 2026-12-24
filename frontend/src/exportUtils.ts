@@ -11,6 +11,10 @@ export interface ExportRow {
   recordedAt: string
   cosine: string
   method: string
+  /** Chỉ dùng cho báo cáo gộp nhiều buổi. */
+  classCode?: string
+  className?: string
+  sessionTitle?: string
 }
 
 export function exportAttendanceToCsv(
@@ -18,10 +22,12 @@ export function exportAttendanceToCsv(
   className: string,
   rows: ExportRow[],
 ) {
+  const withSession = rows.some((r) => r.sessionTitle !== undefined)
   const headers = [
     'STT',
     'Mã sinh viên',
     'Họ và tên',
+    ...(withSession ? ['Lớp', 'Môn học', 'Buổi học'] : []),
     'Trạng thái',
     'Thời gian điểm danh',
     'Độ tương đồng (Cosine)',
@@ -44,6 +50,9 @@ export function exportAttendanceToCsv(
       r.index,
       `"${r.studentCode}"`,
       `"${r.fullName.replace(/"/g, '""')}"`,
+      ...(withSession
+        ? [`"${r.classCode ?? ''}"`, `"${(r.className ?? '').replace(/"/g, '""')}"`, `"${(r.sessionTitle ?? '').replace(/"/g, '""')}"`]
+        : []),
       `"${r.status}"`,
       `"${r.recordedAt}"`,
       `"${r.cosine}"`,

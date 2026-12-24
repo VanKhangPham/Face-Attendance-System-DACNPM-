@@ -11,7 +11,7 @@ Tài liệu này tổng hợp đầy đủ các biểu đồ kiến trúc, UML (
 ```mermaid
 flowchart TD
     subgraph ClientTier["Tầng Giao Diện (Presentation Tier - Port 5173)"]
-        Cam["Webcam Phòng Học (22 - 25 FPS)"]
+        Cam["Webcam Phòng Học"]
         FE["Frontend Client (React 19 + TypeScript + Vite)"]
         UI["9 Màn hình Quản trị & Điểm danh Thời gian thực"]
         Cam -->|"Luồng Video / Khung hình JPEG thô"| FE
@@ -302,7 +302,7 @@ erDiagram
 
     CLASSES {
         BIGINT id PK "GENERATED ALWAYS AS IDENTITY"
-        VARCHAR(50) class_code UK "NOT NULL, Regex: ^[A-Za-z0-9][A-Za-z0-9_-]{0,49}$"
+        VARCHAR(50) class_code UK "UNIQUE cùng lower(name), NOT NULL, Regex: ^[A-Za-z0-9][A-Za-z0-9_-]{0,49}$"
         VARCHAR(150) name "NOT NULL, CHECK length(trim) > 0"
     }
 
@@ -354,12 +354,9 @@ xychart-beta
     bar [5, 20, 30, 25, 15, 5]
 ```
 
-### 9.2. Độ chính xác nhận diện thực nghiệm theo Ngưỡng Cosine (Threshold = 0.50)
+### 9.2. FAR/FRR theo ngưỡng cosine
 
-```mermaid
-xychart-beta
-    title "Do chinh xac nhan dien (%) theo Nguong Cosine Similarity"
-    x-axis ["0.30", "0.40", "0.45", "0.50 (Chon)", "0.55", "0.60", "0.70"]
-    y-axis "Do chinh xac (%)" 70 --> 100
-    line [78.5, 89.2, 94.0, 96.8, 95.1, 91.4, 82.0]
-```
+> Chưa có số liệu đo. Biểu đồ cũ (và `diagrams/10_bieu_do_nguong_cosine.png`) dùng số minh họa,
+> không phải kết quả thực nghiệm, nên không đưa vào báo cáo.
+>
+> Thu lượt thử bằng `ai-service/recognize_faces.py`, chạy `ai-service/evaluate_pipeline.py`, rồi vẽ lại từ bảng FAR/FRR.

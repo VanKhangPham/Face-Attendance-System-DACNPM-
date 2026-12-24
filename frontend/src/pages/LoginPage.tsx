@@ -3,8 +3,7 @@
  *
  * Thiết kế Split-screen:
  * - Bên trái: Banner thương hiệu Face Attendance với background đại học hiện đại.
- * - Bên phải: Form đăng nhập tài khoản / mật khẩu, hỗ trợ ẩn/hiện mật khẩu,
- *   ghi nhớ đăng nhập và đăng nhập nhanh cho Giảng viên / Quản trị viên.
+ * - Bên phải: Form đăng nhập tài khoản / mật khẩu, hỗ trợ ẩn/hiện mật khẩu.
  */
 
 import { type FormEvent, useState } from 'react'
@@ -12,11 +11,10 @@ import { isApiError } from '../api'
 import { useAuth } from '../AuthContext'
 
 export default function LoginPage() {
-  const { signIn } = useAuth()
-  const [username, setUsername] = useState('admin')
-  const [password, setPassword] = useState('admin123')
+  const { signIn, sessionExpired } = useAuth()
+  const [username, setUsername] = useState('')
+  const [password, setPassword] = useState('')
   const [showPassword, setShowPassword] = useState(false)
-  const [rememberMe, setRememberMe] = useState(true)
   const [error, setError] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
 
@@ -77,6 +75,9 @@ export default function LoginPage() {
             <p className="login-box-subtitle">Vui lòng đăng nhập để sử dụng hệ thống</p>
           </div>
 
+          {sessionExpired && !error && (
+            <div className="login-error-alert">Phiên đăng nhập đã hết hạn. Vui lòng đăng nhập lại.</div>
+          )}
           {error && <div className="login-error-alert">{error}</div>}
 
           <form onSubmit={handleSubmit} className="login-actual-form">
@@ -143,16 +144,8 @@ export default function LoginPage() {
               </div>
             </div>
 
-            {/* Ghi nhớ & Quên mật khẩu */}
+            {/* Quên mật khẩu */}
             <div className="login-extra-row">
-              <label className="remember-me-label">
-                <input
-                  type="checkbox"
-                  checked={rememberMe}
-                  onChange={(e) => setRememberMe(e.target.checked)}
-                />
-                <span>Ghi nhớ đăng nhập</span>
-              </label>
               <a href="#forgot" onClick={(e) => { e.preventDefault(); alert('Vui lòng liên hệ Quản trị viên để đặt lại mật khẩu.') }} className="forgot-pass-link">
                 Quên mật khẩu?
               </a>
@@ -162,66 +155,6 @@ export default function LoginPage() {
             <button type="submit" className="login-submit-btn" disabled={busy}>
               {busy ? 'Đang xác thực...' : 'Đăng nhập'}
             </button>
-
-            {/* Hoặc đăng nhập bằng Google (Khớp Mockup 1) */}
-            <div className="login-divider-row">
-              <span className="divider-line"></span>
-              <span className="divider-label">Hoặc đăng nhập bằng</span>
-              <span className="divider-line"></span>
-            </div>
-
-            <button
-              type="button"
-              className="google-login-btn"
-              onClick={() => {
-                alert('Chế độ Local/Nội bộ: Hiện tại hệ thống ưu tiên đăng nhập trực tiếp bằng tài khoản Giảng viên hoặc Quản trị viên (Admin).')
-              }}
-            >
-              <svg width="18" height="18" viewBox="0 0 24 24">
-                <path
-                  fill="#4285F4"
-                  d="M22.56 12.25c0-.78-.07-1.53-.2-2.25H12v4.26h5.92c-.26 1.37-1.04 2.53-2.21 3.31v2.77h3.57c2.08-1.92 3.28-4.74 3.28-8.09z"
-                />
-                <path
-                  fill="#34A853"
-                  d="M12 23c2.97 0 5.46-.98 7.28-2.66l-3.57-2.77c-.98.66-2.23 1.06-3.71 1.06-2.86 0-5.29-1.93-6.16-4.53H2.18v2.84C3.99 20.53 7.7 23 12 23z"
-                />
-                <path
-                  fill="#FBBC05"
-                  d="M5.84 14.09c-.22-.66-.35-1.36-.35-2.09s.13-1.43.35-2.09V7.06H2.18C1.43 8.55 1 10.22 1 12s.43 3.45 1.18 4.94l2.85-2.22.81-.63z"
-                />
-                <path
-                  fill="#EA4335"
-                  d="M12 5.38c1.62 0 3.06.56 4.21 1.64l3.15-3.15C17.45 2.09 14.97 1 12 1 7.7 1 3.99 3.47 2.18 7.06l3.66 2.84c.87-2.6 3.3-4.52 6.16-4.52z"
-                />
-              </svg>
-              <span>Google</span>
-            </button>
-
-            {/* Tùy chọn đăng nhập nhanh demo */}
-            <div className="demo-accounts-pill">
-              <span>Đăng nhập nhanh: </span>
-              <button
-                type="button"
-                className="chip-btn"
-                onClick={() => {
-                  setUsername('admin')
-                  setPassword('admin123')
-                }}
-              >
-                Admin
-              </button>
-              <button
-                type="button"
-                className="chip-btn"
-                onClick={() => {
-                  setUsername('taquocy')
-                  setPassword('123456')
-                }}
-              >
-                GV. Tạ Quốc Ý
-              </button>
-            </div>
           </form>
         </div>
       </div>

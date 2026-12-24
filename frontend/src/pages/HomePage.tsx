@@ -63,13 +63,15 @@ export default function HomePage({ onNavigateAttendance, onNavigateClasses, onNa
           </h2>
           <p className="welcome-subtitle">Chào mừng bạn quay lại hệ thống điểm danh!</p>
         </div>
-        <button className="welcome-quick-btn" onClick={onNavigateAttendance}>
-          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-            <path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z" />
-            <circle cx="12" cy="13" r="4" />
-          </svg>
-          <span>Điểm danh ngay</span>
-        </button>
+        {user?.role === 'TEACHER' && (
+          <button className="welcome-quick-btn" onClick={onNavigateAttendance}>
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+              <path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z" />
+              <circle cx="12" cy="13" r="4" />
+            </svg>
+            <span>Điểm danh ngay</span>
+          </button>
+        )}
       </div>
 
       {/* 2. 4 Thẻ chỉ số tổng quan */}
@@ -158,7 +160,7 @@ export default function HomePage({ onNavigateAttendance, onNavigateClasses, onNa
                     <div
                       key={b.sessionId}
                       className="bar-column-item"
-                      title={`${b.title} (${b.classCode}): ${b.presentCount + b.lateCount}/${b.totalStudents} SV (${b.rate}%)`}
+                      title={`${b.title} (${b.classCode} - ${b.className}): ${b.presentCount + b.lateCount}/${b.totalStudents} SV (${b.rate}%)`}
                     >
                       <span className="bar-top-rate">{b.rate}%</span>
                       <div className="bar-track">
@@ -193,7 +195,7 @@ export default function HomePage({ onNavigateAttendance, onNavigateClasses, onNa
                   </div>
                   <div className="activity-content">
                     <div className="activity-title">
-                      {rec.studentCode} - {rec.fullName} ({rec.classCode} / {rec.sessionTitle})
+                      {rec.studentCode} - {rec.fullName} ({rec.classCode} - {rec.className} / {rec.sessionTitle})
                     </div>
                     <div className="activity-time">
                       {new Date(rec.recordedAt).toLocaleTimeString('vi-VN', { hour: '2-digit', minute: '2-digit' })} -{' '}

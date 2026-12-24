@@ -30,6 +30,7 @@ class AuthHttpTest {
     @Autowired PasswordEncoder passwords;
     @Autowired JwtEncoder encoder;
     @MockitoBean UserStore users;
+    @MockitoBean com.faceattendance.admin.AuditLog audit;
     @MockitoBean com.faceattendance.school.SchoolService school;
 
     @BeforeEach void setup() {
@@ -61,16 +62,35 @@ class AuthHttpTest {
         assertEquals(200, get("/api/admin/check", token).getStatusCode().value());
     }
 
+    @Test void refreshIssuesUsableTokenOnlyForValidEnabledAccount() {
+        var headers = new HttpHeaders();
+        headers.setBearerAuth(login("teacher"));
+        var response = http.exchange("/api/auth/refresh", HttpMethod.POST, new HttpEntity<>(headers), Map.class);
+        assertEquals(200, response.getStatusCode().value());
+        String renewed = (String) response.getBody().get("access_token");
+        assertEquals(200, get("/api/auth/me", renewed).getStatusCode().value());
+        assertEquals(403, get("/api/admin/check", renewed).getStatusCode().value());
+        assertEquals(401, http.postForEntity("/api/auth/refresh", null, String.class).getStatusCode().value());
+        when(users.find("teacher")).thenReturn(Optional.of(new UserStore.Account(2, "teacher", "unused", "TEACHER", false)));
+        assertEquals(401, http.exchange("/api/auth/refresh", HttpMethod.POST, new HttpEntity<>(headers), String.class)
+                .getStatusCode().value());
+    }
+
     @Test void teacherCannotAccessAdmin() {
         String token = login("teacher");
         assertEquals(200, get("/api/auth/me", token).getStatusCode().value());
-        assertEquals(403, get("/api/admin/check", token).getStatusCode().value());
+        for (String path : new String[]{"check", "settings", "ai-status", "audit-logs"}) {
+            assertEquals(403, get("/api/admin/" + path, token).getStatusCode().value());
+        }
     }
 
     @Test void invalidCredentialsAndMissingToken() {
         var response = http.postForEntity("/api/auth/login",
                 Map.of("username", "admin", "password", "incorrect"), String.class);
         assertEquals(401, response.getStatusCode().value());
+        verify(audit).add("admin", "LOGIN_FAILED", "Sai mật khẩu");
+        http.postForEntity("/api/auth/login", Map.of("username", "maybe-a-password", "password", "x"), String.class);
+        verifyNoMoreInteractions(audit);
         assertEquals(401, http.getForEntity("/api/auth/me", String.class).getStatusCode().value());
         assertEquals(401, get("/api/auth/me", "broken.token.value").getStatusCode().value());
         var badInput = http.postForEntity("/api/auth/login", Map.of("username", "admin"), String.class);

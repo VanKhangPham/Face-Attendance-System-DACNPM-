@@ -25,6 +25,7 @@ class SchoolHttpTest {
     @Autowired TestRestTemplate http;
     @Autowired PasswordEncoder passwords;
     @MockitoBean UserStore users;
+    @MockitoBean com.faceattendance.admin.AuditLog audit;
     @MockitoBean SchoolService school;
     @MockitoBean AiClient ai;
 
@@ -41,6 +42,24 @@ class SchoolHttpTest {
         assertEquals(403, http.exchange("/api/students", HttpMethod.POST,
                 new HttpEntity<>(Map.of("studentCode", "SV999", "fullName", "Test"), headers), String.class).getStatusCode().value());
         verifyNoInteractions(school);
+    }
+    ResponseEntity<String> registerFace(HttpHeaders headers, String source, int count) {
+        var image = Map.of("content_type", "image/png", "data_base64", "QUJD");
+        return http.exchange("/api/students/1/register-face", HttpMethod.POST, new HttpEntity<>(
+                Map.of("consent", true, "source", source, "images", java.util.Collections.nCopies(count, image)), headers), String.class);
+    }
+    @Test void uploadAcceptsOneImageButCameraNeedsFifteen() {
+        var headers = login("ADMIN");
+        when(school.getStudent(1)).thenReturn(new SchoolService.StudentView(1, "SV001", "Test Student"));
+        when(ai.register(eq("SV001"), eq(true), anyList(), eq("upload")))
+                .thenReturn(new AiClient.RegisterResult("registered", "SV001", 1, 512));
+        assertEquals(200, registerFace(headers, "upload", 1).getStatusCode().value());
+        clearInvocations(ai);
+        assertEquals(400, registerFace(headers, "camera", 14).getStatusCode().value());
+        assertEquals(400, registerFace(headers, "upload", 26).getStatusCode().value());
+        assertEquals(400, registerFace(headers, "other", 15).getStatusCode().value());
+        assertEquals(403, registerFace(login("TEACHER"), "upload", 1).getStatusCode().value());
+        verifyNoInteractions(ai);
     }
     @Test void adminCanCreateStudentAndInvalidInputNeverReachesService() {
         var headers = login("ADMIN");

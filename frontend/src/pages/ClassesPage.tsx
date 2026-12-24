@@ -11,18 +11,33 @@
 import { useEffect, useState } from 'react'
 import {
   addClass,
+  assignTeacher,
+  deleteClass,
+  getClassTeachers,
+  getTeachers,
+  unassignTeacher,
   updateClass,
   enrollStudent,
   getClasses,
+  getAllClassMembers,
   getClassMembers,
   getStudents,
   isApiError,
   unenrollStudent,
+  type ClassTeacher,
   type SchoolClass,
   type Student,
+  type TeacherAccount,
 } from '../api'
+import { useAuth } from '../AuthContext'
 
 export default function ClassesPage() {
+  const { user } = useAuth()
+  const isAdmin = user?.role === 'ADMIN'
+  const [classTeachers, setClassTeachers] = useState<Record<number, ClassTeacher[]>>({})
+  const [teacherAccounts, setTeacherAccounts] = useState<TeacherAccount[]>([])
+  const [assigningClass, setAssigningClass] = useState<SchoolClass | null>(null)
+  const [teacherToAssign, setTeacherToAssign] = useState<number | null>(null)
   const [classes, setClasses] = useState<SchoolClass[]>([])
   const [memberCounts, setMemberCounts] = useState<Record<number, number>>({})
   const [searchTerm, setSearchTerm] = useState('')
@@ -35,6 +50,7 @@ export default function ClassesPage() {
   // Modal Sửa tên môn học
   const [editingClass, setEditingClass] = useState<SchoolClass | null>(null)
   const [editClassName, setEditClassName] = useState('')
+  const [deletingClass, setDeletingClass] = useState(false)
 
   // Modal Xem & Quản lý thành viên lớp
   const [selectedClassForMembers, setSelectedClassForMembers] = useState<SchoolClass | null>(null)
@@ -82,8 +98,43 @@ export default function ClassesPage() {
         }),
       )
       setMemberCounts(counts)
+      const teachers: Record<number, ClassTeacher[]> = {}
+      await Promise.all(
+        res.items.map(async (c) => {
+          try {
+            teachers[c.id] = await getClassTeachers(c.id)
+          } catch {
+            // Để trống: bảng sẽ hiện "Không tải được".
+          }
+        }),
+      )
+      setClassTeachers(teachers)
     } catch (err) {
       setErrorMsg(isApiError(err) ? err.message : 'Lỗi tải danh sách lớp học')
+    }
+  }
+
+  async function handleOpenAssign(c: SchoolClass) {
+    setAssigningClass(c)
+    setTeacherToAssign(null)
+    try {
+      setTeacherAccounts(await getTeachers())
+    } catch (err) {
+      setErrorMsg(isApiError(err) ? err.message : 'Lỗi tải danh sách giảng viên')
+    }
+  }
+
+  async function changeAssignment(action: (classId: number) => Promise<void>) {
+    if (!assigningClass) return
+    const classId = assigningClass.id
+    setErrorMsg(null)
+    try {
+      await action(classId)
+      const list = await getClassTeachers(classId)
+      setClassTeachers((prev) => ({ ...prev, [classId]: list }))
+      setTeacherToAssign(null)
+    } catch (err) {
+      setErrorMsg(isApiError(err) ? err.message : 'Không thể cập nhật phân công')
     }
   }
 
@@ -99,6 +150,25 @@ export default function ClassesPage() {
       setTimeout(() => setSuccessMsg(null), 3000)
     } catch (err) {
       setErrorMsg(isApiError(err) ? err.message : 'Không thể cập nhật lớp học')
+    }
+  }
+
+  async function handleDeleteClass() {
+    if (!editingClass) return
+    const { id, classCode, name } = editingClass
+    if (!window.confirm(`Xóa lớp ${classCode} - ${name}? Thao tác này không thể hoàn tác.`)) return
+    setErrorMsg(null)
+    setDeletingClass(true)
+    try {
+      await deleteClass(id)
+      setEditingClass(null)
+      setSuccessMsg(`Đã xóa lớp ${classCode}!`)
+      loadClasses()
+      setTimeout(() => setSuccessMsg(null), 3000)
+    } catch (err) {
+      setErrorMsg(isApiError(err) ? err.message : 'Không thể xóa lớp học')
+    } finally {
+      setDeletingClass(false)
     }
   }
 
@@ -122,8 +192,8 @@ export default function ClassesPage() {
   async function handleOpenMembers(c: SchoolClass) {
     setSelectedClassForMembers(c)
     try {
-      const res = await getClassMembers(c.id)
-      setMembers(res.items)
+      const all = await getAllClassMembers(c.id)
+      setMembers(all)
     } catch {
       setMembers([])
     }
@@ -134,9 +204,9 @@ export default function ClassesPage() {
     if (!selectedClassForMembers || !selectedStudentToEnroll) return
     try {
       await enrollStudent(selectedClassForMembers.id, selectedStudentToEnroll)
-      const res = await getClassMembers(selectedClassForMembers.id)
-      setMembers(res.items)
-      setMemberCounts((prev) => ({ ...prev, [selectedClassForMembers.id]: res.totalElements }))
+      const all = await getAllClassMembers(selectedClassForMembers.id)
+      setMembers(all)
+      setMemberCounts((prev) => ({ ...prev, [selectedClassForMembers.id]: all.length }))
       setSelectedStudentToEnroll(null)
       setSuccessMsg('Đã thêm sinh viên vào lớp!')
       setTimeout(() => setSuccessMsg(null), 3000)
@@ -149,9 +219,9 @@ export default function ClassesPage() {
     if (!selectedClassForMembers) return
     try {
       await unenrollStudent(selectedClassForMembers.id, studentId)
-      const res = await getClassMembers(selectedClassForMembers.id)
-      setMembers(res.items)
-      setMemberCounts((prev) => ({ ...prev, [selectedClassForMembers.id]: res.totalElements }))
+      const all = await getAllClassMembers(selectedClassForMembers.id)
+      setMembers(all)
+      setMemberCounts((prev) => ({ ...prev, [selectedClassForMembers.id]: all.length }))
       setSuccessMsg('Đã xóa sinh viên khỏi lớp!')
       setTimeout(() => setSuccessMsg(null), 3000)
     } catch (err) {
@@ -213,6 +283,15 @@ export default function ClassesPage() {
             </tr>
           </thead>
           <tbody>
+            {classes.length === 0 && (
+              <tr>
+                <td colSpan={6} style={{ textAlign: 'center', padding: '30px', color: '#94a3b8' }}>
+                  {isAdmin
+                    ? 'Chưa có lớp học nào.'
+                    : 'Bạn chưa được phân công lớp nào. Hãy liên hệ quản trị viên hoặc tạo lớp mới.'}
+                </td>
+              </tr>
+            )}
             {filteredClasses.map((cls, idx) => (
               <tr key={cls.id || idx}>
                 <td>{idx + 1}</td>
@@ -223,7 +302,16 @@ export default function ClassesPage() {
                 <td>
                   <span className="count-pill">{cls.count}</span>
                 </td>
-                <td>Giảng viên phụ trách</td>
+                <td>
+                  {!classTeachers[cls.id]
+                    ? 'Không tải được'
+                    : classTeachers[cls.id].map((t) => t.username).join(', ') || 'Chưa phân công'}
+                  {isAdmin && (
+                    <button type="button" className="link-register-face" onClick={() => handleOpenAssign(cls)}>
+                      Phân công
+                    </button>
+                  )}
+                </td>
                 <td style={{ textAlign: 'center' }}>
                   <div className="table-actions-cell">
                     {/* Nút xem danh sách sinh viên */}
@@ -240,7 +328,7 @@ export default function ClassesPage() {
                     {/* Nút chỉnh sửa */}
                     <button
                       className="table-action-icon-btn"
-                      title="Chỉnh sửa tên môn học"
+                      title="Chỉnh sửa hoặc xóa lớp học"
                       onClick={() => {
                         setEditingClass(cls)
                         setEditClassName(cls.name)
@@ -303,6 +391,9 @@ export default function ClassesPage() {
                     required
                   />
                 </div>
+                <p style={{ margin: 0, fontSize: '13px', color: '#64748b' }}>
+                  Một lớp có thể có nhiều môn: nhập lại mã lớp cũ với tên môn khác.
+                </p>
               </div>
               <div className="modal-footer">
                 <button type="button" className="btn-secondary" onClick={() => setShowCreateModal(false)}>
@@ -346,14 +437,85 @@ export default function ClassesPage() {
                 </div>
               </div>
               <div className="modal-footer">
+                <button
+                  type="button"
+                  className="btn-danger"
+                  style={{ marginRight: 'auto' }}
+                  disabled={deletingClass}
+                  onClick={handleDeleteClass}
+                >
+                  {deletingClass ? 'Đang xóa...' : 'Xóa lớp'}
+                </button>
                 <button type="button" className="btn-secondary" onClick={() => setEditingClass(null)}>
                   Hủy
                 </button>
-                <button type="submit" className="btn-primary">
+                <button type="submit" className="btn-primary" disabled={deletingClass}>
                   Lưu thay đổi
                 </button>
               </div>
             </form>
+          </div>
+        </div>
+      )}
+
+      {/* Modal Phân công giảng viên (chỉ ADMIN) */}
+      {assigningClass && (
+        <div className="modal-backdrop" onClick={() => setAssigningClass(null)}>
+          <div className="modal-dialog" onClick={(e) => e.stopPropagation()}>
+            <div className="modal-header">
+              <h3>Giảng viên lớp {assigningClass.classCode} — {assigningClass.name}</h3>
+              <button type="button" className="modal-close-btn" onClick={() => setAssigningClass(null)}>
+                ✕
+              </button>
+            </div>
+            <div className="modal-body">
+              <p style={{ margin: '0 0 12px', fontSize: '13px', color: '#64748b' }}>
+                Chỉ giảng viên trong danh sách này được xem lớp, điểm danh và xem báo cáo của lớp.
+              </p>
+              <form
+                style={{ display: 'flex', gap: '8px', marginBottom: '12px' }}
+                onSubmit={(e) => {
+                  e.preventDefault()
+                  if (teacherToAssign) changeAssignment((classId) => assignTeacher(classId, teacherToAssign))
+                }}
+              >
+                <select
+                  className="full-width-select"
+                  aria-label="Chọn giảng viên"
+                  value={teacherToAssign ?? ''}
+                  onChange={(e) => setTeacherToAssign(Number(e.target.value) || null)}
+                >
+                  <option value="">-- Chọn giảng viên --</option>
+                  {teacherAccounts
+                    .filter((t) => !classTeachers[assigningClass.id]?.some((c) => c.id === t.id))
+                    .map((t) => (
+                      <option key={t.id} value={t.id}>
+                        {t.username}
+                      </option>
+                    ))}
+                </select>
+                <button type="submit" className="btn-primary" disabled={!teacherToAssign}>
+                  Thêm
+                </button>
+              </form>
+              {(classTeachers[assigningClass.id] ?? []).map((t) => (
+                <div
+                  key={t.id}
+                  style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', padding: '6px 0' }}
+                >
+                  <strong>{t.username}</strong>
+                  <button
+                    type="button"
+                    className="table-action-icon-btn red-action"
+                    title="Bỏ phân công"
+                    aria-label={`Bỏ phân công ${t.username}`}
+                    onClick={() => changeAssignment((classId) => unassignTeacher(classId, t.id))}
+                  >
+                    ✕
+                  </button>
+                </div>
+              ))}
+            </div>
           </div>
         </div>
       )}
@@ -364,7 +526,7 @@ export default function ClassesPage() {
           <div className="modal-dialog" style={{ maxWidth: '640px' }} onClick={(e) => e.stopPropagation()}>
             <div className="modal-header">
               <h3>
-                Thành viên lớp {selectedClassForMembers.classCode} ({members.length})
+                Thành viên lớp {selectedClassForMembers.classCode} — {selectedClassForMembers.name} ({members.length})
               </h3>
               <button
                 type="button"

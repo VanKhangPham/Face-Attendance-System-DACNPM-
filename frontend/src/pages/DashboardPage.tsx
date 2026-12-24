@@ -36,9 +36,12 @@ const TAB_METAS: Record<NavTab, { title: string; breadcrumb: string }> = {
 export default function DashboardPage() {
   const { user } = useAuth()
   const tabKey = `dashboard-tab:${user!.username}`
+  const isTeacher = user!.role === 'TEACHER'
   const [activeTab, setActiveTab] = useState<NavTab>(() => {
     try {
       const saved = localStorage.getItem(tabKey)
+      // Điểm danh chỉ dành cho giảng viên; bỏ qua tab đã nhớ từ trước.
+      if (saved === 'attendance' && !isTeacher) return 'home'
       return saved && Object.hasOwn(TAB_METAS, saved) ? saved as NavTab : 'home'
     } catch {
       return 'home'
@@ -73,7 +76,7 @@ export default function DashboardPage() {
               onNavigateStudents={() => setActiveTab('students')}
             />
           )}
-          {activeTab === 'attendance' && <AttendanceDashboard />}
+          {activeTab === 'attendance' && isTeacher && <AttendanceDashboard />}
           {activeTab === 'students' && <StudentsPage />}
           {activeTab === 'classes' && <ClassesPage />}
           {activeTab === 'sessions' && (

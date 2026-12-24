@@ -10,6 +10,9 @@
 
 import { useEffect, useState } from 'react'
 import { createTeacher, getTeachers, isApiError, type TeacherAccount } from '../api'
+import AdminAuditTab from './AdminAuditTab'
+import AdminRolesTab from './AdminRolesTab'
+import AdminSettingsTab from './AdminSettingsTab'
 
 function normalizeToUsername(input: string): string {
   return input
@@ -199,26 +202,9 @@ export default function AdminPage() {
         </>
       )}
 
-      {activeSubTab === 'roles' && (
-        <div className="standard-table-card placeholder-subtab-box">
-          <h3>Phân quyền hệ thống (RBAC)</h3>
-          <p>Hệ thống có 2 nhóm quyền cố định: <strong>ADMIN</strong> (Toàn quyền quản trị) và <strong>TEACHER</strong> (Giảng viên mở ca và điểm danh).</p>
-        </div>
-      )}
-
-      {activeSubTab === 'settings' && (
-        <div className="standard-table-card placeholder-subtab-box">
-          <h3>Cài đặt chung</h3>
-          <p>Cấu hình cổng Backend (8080), AI ArcFace (8000), Ngưỡng nhận diện Cosine (0.50).</p>
-        </div>
-      )}
-
-      {activeSubTab === 'audit' && (
-        <div className="standard-table-card placeholder-subtab-box">
-          <h3>Nhật ký hoạt động</h3>
-          <p>Lịch sử các phiên điểm danh và thao tác sửa đổi hồ sơ được lưu vết trong cơ sở dữ liệu.</p>
-        </div>
-      )}
+      {activeSubTab === 'roles' && <AdminRolesTab teachers={teachers} />}
+      {activeSubTab === 'settings' && <AdminSettingsTab />}
+      {activeSubTab === 'audit' && <AdminAuditTab />}
 
       {/* Modal Thêm người dùng */}
       {showCreateModal && (

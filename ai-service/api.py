@@ -18,16 +18,18 @@ from fastapi import FastAPI, HTTPException, Request, Security
 from fastapi.security import APIKeyHeader
 import numpy as np
 from PIL import Image, UnidentifiedImageError
-from pydantic import BaseModel, Field, ValidationError, field_validator
+from pydantic import BaseModel, Field, ValidationError, field_validator, model_validator
 from starlette.concurrency import run_in_threadpool
 
 from face_quality import assess_face
-from recognize_faces import load_gallery, match_embedding
+from recognize_faces import MIN_SAMPLES, load_gallery, match_embedding
 from register_face import ROOT, load_model, normalize_embedding, student_id
 
 MAX_BYTES = 5 * 1024 * 1024
 MAX_SIDE = 4096
 MAX_REGISTRATION_BYTES = 20 * 1024 * 1024
+# Heuristic guard against mixing people in one upload; not a calibrated threshold.
+MIN_UPLOAD_SIMILARITY = 0.3
 key_header = APIKeyHeader(name='X-API-Key', auto_error=False)
 
 
@@ -39,7 +41,15 @@ class RegistrationImage(BaseModel):
 class RegistrationRequest(BaseModel):
     student_id: str
     consent: bool = Field(strict=True)
-    images: list[RegistrationImage] = Field(min_length=15, max_length=25)
+    images: list[RegistrationImage] = Field(min_length=1, max_length=25)
+    # Uploaded portraits may be few; live camera capture still needs 15+ samples.
+    source: Literal['camera', 'upload'] = 'camera'
+
+    @model_validator(mode='after')
+    def enough_images(self):
+        if len(self.images) < MIN_SAMPLES[self.source]:
+            raise ValueError(f'{self.source} registration needs at least {MIN_SAMPLES[self.source]} images')
+        return self
 
     @field_validator('student_id')
     @classmethod
@@ -163,7 +173,14 @@ class RecognitionEngine:
                 vectors.append(normalize_embedding(vector))
                 images.append(quality.aligned.copy())
 
-            if len(vectors) < 15:
+            if payload.source == 'upload':
+                # Few files were chosen deliberately: report every bad one instead of dropping it.
+                if rejection_reasons:
+                    raise HTTPException(422, ' | '.join(rejection_reasons))
+                stacked = np.stack(vectors)
+                if float((stacked @ stacked.T).min()) < MIN_UPLOAD_SIMILARITY:
+                    raise HTTPException(422, 'Uploaded images appear to show different people')
+            elif len(vectors) < MIN_SAMPLES['camera']:
                 first_reason = rejection_reasons[0] if rejection_reasons else 'Không đủ mẫu ảnh đạt chuẩn'
                 raise HTTPException(422, f'Cần tối thiểu 15 ảnh đạt chuẩn (hiện chỉ có {len(vectors)}/{len(payload.images)} đạt). Lý do: {first_reason}')
             template = normalize_embedding(np.stack(vectors).mean(axis=0))
@@ -191,7 +208,7 @@ class RecognitionEngine:
                                 consent_confirmed_by_operator=True, model_pack='buffalo_l',
                                 recognition_model=Path(self.model.models['recognition'].model_file).name,
                                 insightface_version='2.1', dimensions=512, normalized=True,
-                                samples=len(images), image_size=[112, 112])
+                                source=payload.source, samples=len(images), image_size=[112, 112])
                 (staging / 'metadata.json').write_text(json.dumps(metadata, indent=2), encoding='utf-8')
                 (staging / 'COMPLETE').touch()
                 import shutil
@@ -207,6 +224,26 @@ class RecognitionEngine:
             self.identities, self.templates = new_identities, new_templates
             return {'status': 'registered', 'student_id': payload.student_id,
                     'samples': len(images), 'dimensions': 512}
+        finally:
+            self.lock.release()
+
+    def delete(self, identifier):
+        # Unlike recognize, wait for the current inference: a live camera must not block deletion.
+        if not self.lock.acquire(timeout=15):
+            raise HTTPException(503, 'AI is busy; retry later', headers={'Retry-After': '1'})
+        try:
+            keep = [i for i, name in enumerate(self.identities) if name.upper() != identifier.upper()]
+            folder = self.registration_dir / identifier
+            found = folder.is_dir()
+            if found:
+                import shutil
+                # Move out of the gallery first so a failed cleanup can never be loaded again.
+                with tempfile.TemporaryDirectory(prefix='deleted_', dir=self.registration_dir.parent) as temp:
+                    shutil.move(str(folder), str(Path(temp) / 'bundle'))
+                    self.identities, self.templates = [self.identities[i] for i in keep], self.templates[keep]
+            elif len(keep) != len(self.identities):
+                self.identities, self.templates = [self.identities[i] for i in keep], self.templates[keep]
+            return {'status': 'deleted' if found else 'not_registered', 'student_id': identifier}
         finally:
             self.lock.release()
 
@@ -242,9 +279,9 @@ async def authorize(request: Request, provided: str | None = Security(key_header
 
 
 @app.get('/health')
-async def health():
+async def health(request: Request):
     return {'status': 'ok', 'model_ready': True, 'provider': 'CPUExecutionProvider',
-            'threshold_calibrated': False}
+            'threshold': request.app.state.engine.threshold, 'threshold_calibrated': False}
 
 
 @app.post('/recognize', response_model=RecognitionResult,
@@ -272,17 +309,28 @@ async def list_registrations(request: Request):
     return {'identities': request.app.state.engine.identities}
 
 
+@app.delete('/registrations/{identifier}', dependencies=[Security(authorize)])
+async def delete_registration(identifier: str, request: Request):
+    """Idempotent: deleting a student without face data also returns 200."""
+    try:
+        student_id(identifier)
+    except argparse.ArgumentTypeError as error:
+        raise HTTPException(422, str(error)) from None
+    return await run_in_threadpool(request.app.state.engine.delete, identifier)
+
+
 @app.post('/registrations', status_code=201, dependencies=[Security(authorize)],
           openapi_extra={'requestBody': {'required': True, 'content': {'application/json': {
               'schema': {'type': 'object', 'required': ['student_id', 'consent', 'images'],
-                         'properties': {'student_id': {'type': 'string'},
+                         'properties': {'source': {'enum': ['camera', 'upload'], 'default': 'camera'},
+                                        'student_id': {'type': 'string'},
                                         'consent': {'type': 'boolean'},
-                                        'images': {'type': 'array', 'minItems': 15, 'maxItems': 25,
+                                        'images': {'type': 'array', 'minItems': 1, 'maxItems': 25,
                                                    'items': {'type': 'object', 'properties': {
                                                        'content_type': {'enum': ['image/jpeg', 'image/png']},
                                                        'data_base64': {'type': 'string'}}}}}}}}}})
 async def register(request: Request):
-    """15-25 distinct images, one consenting participant; no training or identity verification."""
+    """15-25 camera or 1-25 uploaded distinct images, one consenting participant; no training or identity verification."""
     if request.headers.get('content-type', '').split(';')[0].strip().lower() != 'application/json':
         raise HTTPException(415, 'Send application/json')
     body = bytearray()

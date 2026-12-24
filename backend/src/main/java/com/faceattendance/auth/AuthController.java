@@ -1,5 +1,6 @@
 package com.faceattendance.auth;
 
+import com.faceattendance.admin.AuditLog;
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
 import java.util.Locale;
@@ -17,10 +18,11 @@ public class AuthController {
     private final UserStore users;
     private final PasswordEncoder passwords;
     private final JwtEncoder encoder;
+    private final AuditLog audit;
     private final String dummyHash;
 
-    public AuthController(UserStore users, PasswordEncoder passwords, JwtEncoder encoder) {
-        this.users = users; this.passwords = passwords; this.encoder = encoder;
+    public AuthController(UserStore users, PasswordEncoder passwords, JwtEncoder encoder, AuditLog audit) {
+        this.users = users; this.passwords = passwords; this.encoder = encoder; this.audit = audit;
         this.dummyHash = passwords.encode("unused-timing-padding");
     }
 
@@ -35,8 +37,22 @@ public class AuthController {
         var account = users.find(username).orElse(null);
         boolean matches = passwords.matches(request.password(), account == null ? dummyHash : account.passwordHash());
         if (account == null || !matches || !account.enabled()) {
+            // Unknown names are not stored: people sometimes type a password there by mistake.
+            if (account != null) audit.add(username, "LOGIN_FAILED", matches ? "Tài khoản bị khóa" : "Sai mật khẩu");
             throw new ResponseStatusException(HttpStatus.UNAUTHORIZED, "Invalid credentials");
         }
+        audit.add(username, "LOGIN", "");
+        return issue(account);
+    }
+
+    /** Exchanges a still-valid token for a new one, so an active screen is not cut off mid-session. */
+    @PostMapping("/api/auth/refresh")
+    public Token refresh(@AuthenticationPrincipal Jwt jwt) {
+        return issue(users.find(jwt.getSubject()).filter(UserStore.Account::enabled)
+                .orElseThrow(() -> new ResponseStatusException(HttpStatus.UNAUTHORIZED)));
+    }
+
+    private Token issue(UserStore.Account account) {
         Instant now = Instant.now();
         var claims = JwtClaimsSet.builder().issuer(SecurityConfig.ISSUER).subject(account.username())
                 .issuedAt(now).expiresAt(now.plusSeconds(900)).claim("role", account.role()).build();
@@ -64,7 +80,7 @@ public class AuthController {
 
     @PostMapping("/api/admin/teachers")
     @ResponseStatus(HttpStatus.CREATED)
-    public UserStore.TeacherView createTeacher(@RequestBody CreateTeacherInput request) {
+    public UserStore.TeacherView createTeacher(@RequestBody CreateTeacherInput request, @AuthenticationPrincipal Jwt jwt) {
         if (request.username() == null || request.password() == null
                 || !request.username().strip().matches("^[a-z0-9][a-z0-9_.-]{2,49}$")
                 || request.password().length() < 6
@@ -77,6 +93,7 @@ public class AuthController {
         }
         String hash = passwords.encode(request.password());
         var created = users.createTeacher(username, hash);
+        audit.add(jwt.getSubject(), "USER_CREATE", "Giảng viên " + username);
         return new UserStore.TeacherView(created.id(), created.username(), created.role(), created.enabled());
     }
 

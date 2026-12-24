@@ -93,7 +93,9 @@ class ApiTests(unittest.TestCase):
                              headers={'Content-Type': mime, 'X-API-Key': key or self.key}, timeout=20)
 
     def test_health_and_auth(self):
-        self.assertTrue(requests.get(self.base + '/health', timeout=3).json()['model_ready'])
+        health = requests.get(self.base + '/health', timeout=3).json()
+        self.assertTrue(health['model_ready'])
+        self.assertIsInstance(health['threshold'], float)
         response = requests.post(self.base + '/recognize', data=b'invalid', timeout=3)
         self.assertEqual(response.status_code, 401)
         self.assertEqual(self.post(b'invalid', key='wrong').status_code, 401)

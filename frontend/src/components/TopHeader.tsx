@@ -1,6 +1,6 @@
 /**
  * TopHeader.tsx — Thanh tiêu đề phía trên cùng.
- * Hiển thị tiêu đề trang, breadcrumb, chuông thông báo, đồng hồ thời gian thực và avatar.
+ * Hiển thị tiêu đề trang, breadcrumb, đồng hồ thời gian thực và avatar.
  */
 
 import { useEffect, useState } from 'react'
@@ -39,15 +39,6 @@ export default function TopHeader({ title, breadcrumb }: Props) {
       </div>
 
       <div className="header-right">
-        {/* Chuông thông báo */}
-        <button className="header-icon-btn" title="Thông báo" aria-label="Thông báo">
-          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-            <path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9" />
-            <path d="M13.73 21a2 2 0 0 1-3.46 0" />
-          </svg>
-          <span className="notif-badge-dot"></span>
-        </button>
-
         {/* Đồng hồ thời gian thực */}
         <div className="header-clock-pill">
           <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">

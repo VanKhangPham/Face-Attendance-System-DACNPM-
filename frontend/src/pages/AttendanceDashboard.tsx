@@ -6,20 +6,21 @@
  *   + Thẻ Thông tin buổi điểm danh + Thẻ Danh sách nhận diện gần đây
  * - Hàng giữa: 5 Thẻ thống kê (Tổng SV, Có mặt, Đi muộn, Vắng mặt, Đồng hồ tỷ lệ %)
  * - Hàng dưới: Bảng điểm danh thời gian thực (70%) + Thao tác nhanh (30%)
- * - Tích hợp đầy đủ logic API, Webcam nhận diện, Điểm danh bù, Xuất Excel/CSV, Đăng ký khuôn mặt.
+ * - Tích hợp đầy đủ logic API, Webcam nhận diện, Điểm danh bù, Xuất Excel/CSV.
  */
 
 import { useEffect, useRef, useState } from 'react'
 import {
   closeSession,
+  deleteAttendanceRecord,
   reopenSession,
   createSession,
   enrollStudent,
   getClasses,
   getSchoolClass,
   getAttendanceSession,
-  getClassMembers,
-  getSessionRecords,
+  getAllClassMembers,
+  getAllSessionRecords,
   getSessions,
   getStudents,
   isApiError,
@@ -31,9 +32,18 @@ import {
   type Student,
 } from '../api'
 import { exportAttendanceToCsv, type ExportRow } from '../exportUtils'
-import FaceRegistrationModal from './FaceRegistrationModal'
 import { useAuth } from '../AuthContext'
 import { readAttendanceSelection, saveAttendanceSelection } from '../attendanceSelection'
+
+/** Kết quả nhận diện không ghi điểm danh nhưng người dùng cần biết lý do. */
+const RECOGNITION_NOTICES: Record<string, string> = {
+  student_not_in_class: 'Sinh viên không thuộc lớp này',
+  student_not_found: 'Mã sinh viên không có trong hệ thống',
+  unknown: 'Không nhận ra khuôn mặt (chưa đăng ký hoặc chưa rõ)',
+  low_quality: 'Ảnh mờ, tối, mặt quá nhỏ hoặc nghiêng — hãy nhìn thẳng và lại gần',
+  multiple_faces: 'Có nhiều khuôn mặt — mỗi lần chỉ một người',
+  gallery_empty: 'Chưa có sinh viên nào đăng ký khuôn mặt',
+}
 
 export default function AttendanceDashboard() {
   const { user } = useAuth()
@@ -52,16 +62,21 @@ export default function AttendanceDashboard() {
   // ── 2. Trạng thái Camera & Nhận diện AI ────────────────────────
   // MẶC ĐỊNH LÀ FALSE — CHỈ BẬT KHI PHIÊN ĐANG MỞ
   const [cameraActive, setCameraActive] = useState<boolean>(false)
-  const [fps, setFps] = useState<number>(24)
+  const [fps, setFps] = useState<number | null>(null)
+  const [recognitionMs, setRecognitionMs] = useState<number | null>(null)
+  // Backend đếm khung hình liên tiếp riêng cho từng camera đang mở.
+  const cameraIdRef = useRef(`${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`)
   const [recentRecognized, setRecentRecognized] = useState<{
     studentCode: string
     fullName: string
     time: string
+    status: AttendanceRecord['status']
     avatar?: string
   }[]>([])
   const [activeFaceTag, setActiveFaceTag] = useState<{
     studentCode: string
     fullName: string
+    warning?: boolean
   } | null>(null)
 
   const videoRef = useRef<HTMLVideoElement | null>(null)
@@ -69,10 +84,6 @@ export default function AttendanceDashboard() {
   const streamRef = useRef<MediaStream | null>(null)
 
   // ── 3. Modals ──────────────────────────────────────────────────
-  const [showFaceRegModal, setShowFaceRegModal] = useState<boolean>(false)
-  const [studentToRegister, setStudentToRegister] = useState<Student | null>(null)
-  const [showStudentPickerModal, setShowStudentPickerModal] = useState<boolean>(false)
-
   const [showAddMemberModal, setShowAddMemberModal] = useState<boolean>(false)
   const [studentIdToEnroll, setStudentIdToEnroll] = useState<number | null>(null)
 
@@ -114,6 +125,9 @@ export default function AttendanceDashboard() {
         if (rememberedClass) res.items.push(rememberedClass)
       }
       setClasses(res.items)
+      if (res.items.length === 0 && user?.role === 'TEACHER') {
+        setErrorMsg('Bạn chưa được phân công lớp nào. Hãy liên hệ quản trị viên.')
+      }
       if (res.items.length > 0 && selectedClassId === null) {
         setSelectedClassId(res.items.find((c) => c.id === saved?.classId)?.id ?? res.items[0].id)
       }
@@ -131,9 +145,12 @@ export default function AttendanceDashboard() {
     setClassMembers([])
     if (selectedClassId !== null) {
       loadSessionsForClass(selectedClassId)
-      getClassMembers(selectedClassId)
-        .then((res) => { if (selectedClassRef.current === selectedClassId) setClassMembers(res.items) })
-        .catch(() => setClassMembers([]))
+      getAllClassMembers(selectedClassId)
+        .then((all) => { if (selectedClassRef.current === selectedClassId) setClassMembers(all) })
+        .catch((err) => {
+          if (selectedClassRef.current !== selectedClassId) return
+          setErrorMsg(isApiError(err) ? err.message : 'Không tải được danh sách sinh viên của lớp')
+        })
     }
   }, [selectedClassId])
 
@@ -195,8 +212,9 @@ export default function AttendanceDashboard() {
 
   async function loadRecordsForSession(sessionId: number) {
     try {
-      const res = await getSessionRecords(sessionId)
-      setRecords(res.items)
+      const all = await getAllSessionRecords(sessionId)
+      // Mới nhất trước, khớp với thứ tự thêm bản ghi khi đang nhận diện.
+      setRecords(all.sort((a, b) => Date.parse(b.recordedAt) - Date.parse(a.recordedAt)))
     } catch {
       // bỏ qua
     }
@@ -216,6 +234,7 @@ export default function AttendanceDashboard() {
             minute: '2-digit',
             second: '2-digit',
           }),
+          status: r.status,
         }
       })
       setRecentRecognized(recentList)
@@ -252,17 +271,47 @@ export default function AttendanceDashboard() {
         }
       })
       .catch((err) => {
-        console.warn('Webcam không mở được hoặc chưa cấp quyền:', err)
+        if (!isSubscribed) return
+        const reason =
+          err?.name === 'NotAllowedError'
+            ? 'trình duyệt chưa được cấp quyền dùng camera'
+            : err?.name === 'NotFoundError'
+              ? 'không tìm thấy camera'
+              : err?.name === 'NotReadableError'
+                ? 'camera đang được ứng dụng khác sử dụng'
+                : err?.message || 'lỗi không xác định'
+        setCameraActive(false)
+        setErrorMsg(`Không mở được camera: ${reason}`)
+        setTimeout(() => setErrorMsg(null), 6000)
       })
 
-    // Dao động FPS giả lập mượt mà (23 - 25 FPS)
+    // Đếm số khung hình camera thực sự hiển thị; trình duyệt không hỗ trợ thì không hiện FPS.
+    const video = videoRef.current
+    let frames = 0
+    let measuredAt = performance.now()
+    let frameHandle: number | undefined
+    const canMeasure = video !== null && 'requestVideoFrameCallback' in video
+    if (canMeasure) {
+      const onFrame = () => {
+        frames++
+        frameHandle = video.requestVideoFrameCallback(onFrame)
+      }
+      frameHandle = video.requestVideoFrameCallback(onFrame)
+    }
     const fpsTimer = setInterval(() => {
-      setFps(Math.floor(23 + Math.random() * 3))
-    }, 2000)
+      if (!canMeasure) return
+      const now = performance.now()
+      setFps(Math.round((frames * 1000) / (now - measuredAt)))
+      frames = 0
+      measuredAt = now
+    }, 1000)
 
     return () => {
       isSubscribed = false
       clearInterval(fpsTimer)
+      if (frameHandle !== undefined) video?.cancelVideoFrameCallback(frameHandle)
+      setFps(null)
+      setRecognitionMs(null)
       if (streamRef.current) {
         streamRef.current.getTracks().forEach((t) => t.stop())
         streamRef.current = null
@@ -297,7 +346,9 @@ export default function AttendanceDashboard() {
           if (!blob) return
           processingRef.current = true
           try {
-            const res = await recognizeImage(currentSession.id, blob)
+            const startedAt = performance.now()
+            const res = await recognizeImage(currentSession.id, blob, cameraIdRef.current)
+            setRecognitionMs(Math.round(performance.now() - startedAt))
             if (res.record) {
               const rec = res.record
               setRecords((prev) => {
@@ -320,25 +371,40 @@ export default function AttendanceDashboard() {
                   second: '2-digit',
                 })
                 const filtered = prev.filter((p) => p.studentCode !== rec.studentCode)
-                return [{ studentCode: rec.studentCode, fullName: name, time: nowStr }, ...filtered].slice(0, 5)
+                return [{ studentCode: rec.studentCode, fullName: name, time: nowStr, status: rec.status }, ...filtered].slice(0, 5)
               })
 
               if (res.attendanceRecorded) {
                 setSuccessMsg(`✓ Đã điểm danh: ${rec.studentCode} - ${name}`)
                 setTimeout(() => setSuccessMsg(null), 3000)
               }
-            } else if (res.status === 'student_not_in_class') {
-              setActiveFaceTag({ studentCode: '', fullName: 'Sinh viên không thuộc lớp này' })
-            } else if (res.status === 'unknown') {
+            } else if (res.status === 'confirming') {
               setActiveFaceTag({
-                studentCode: 'UNKNOWN',
-                fullName: 'Khuôn mặt chưa đăng ký',
+                studentCode: '',
+                fullName: `Đang xác nhận ${res.confirmedFrames}/${res.requiredFrames} — giữ yên khuôn mặt`,
+                warning: true,
               })
-            } else if (res.status === 'no_face') {
+            } else if (RECOGNITION_NOTICES[res.status]) {
+              setActiveFaceTag({ studentCode: '', fullName: RECOGNITION_NOTICES[res.status], warning: true })
+            } else {
               setActiveFaceTag(null)
             }
           } catch (err) {
-            console.warn('Lỗi nhận diện:', err)
+            if (isApiError(err) && err.status === 409) {
+              setCameraActive(false)
+              setErrorMsg('Phiên điểm danh đã đóng. Camera đã tắt.')
+              setTimeout(() => setErrorMsg(null), 6000)
+              loadSessionsForClass(currentSession.classId)
+            } else {
+              const reason = !isApiError(err)
+                ? 'Mất kết nối tới máy chủ, đang thử lại...'
+                : err.status === 503
+                  ? 'AI Service đang bận hoặc chưa sẵn sàng, đang thử lại...'
+                  : err.status === 502 || err.status === 504
+                    ? 'Không kết nối được AI Service, đang thử lại...'
+                    : `Lỗi nhận diện: ${err.message}`
+              setActiveFaceTag({ studentCode: '', fullName: reason, warning: true })
+            }
           } finally {
             processingRef.current = false
           }
@@ -346,7 +412,7 @@ export default function AttendanceDashboard() {
         'image/jpeg',
         0.85,
       )
-    }, 1200)
+    }, 800)
 
     return () => {
       clearInterval(interval)
@@ -358,7 +424,7 @@ export default function AttendanceDashboard() {
   async function handleManualMark(studentCode: string) {
     if (!currentSession) return
     try {
-      const res = await manualRecordAttendance(currentSession.id, studentCode, 'PRESENT')
+      const res = await manualRecordAttendance(currentSession.id, studentCode)
       if (res.status === 'student_not_in_class') {
         setErrorMsg('Sinh viên không thuộc lớp này')
         return
@@ -369,12 +435,45 @@ export default function AttendanceDashboard() {
         const member = classMembers.find((m) => m.studentCode === studentCode)
         const name = member?.fullName ?? studentCode
         setActiveFaceTag({ studentCode, fullName: name })
-        setSuccessMsg(`Điểm danh bù thành công cho ${studentCode} - ${name}`)
+        setSuccessMsg(`Đã điểm danh thủ công ${studentCode} - ${name}: ${rec.status === 'LATE' ? 'Đi muộn' : 'Có mặt'}`)
         setTimeout(() => setSuccessMsg(null), 3000)
       }
     } catch (err) {
       setErrorMsg(isApiError(err) ? err.message : 'Không thể điểm danh thủ công')
       setTimeout(() => setErrorMsg(null), 3000)
+    }
+  }
+
+  // Sửa trạng thái hoặc hủy một lượt điểm danh nhầm (chỉ khi phiên đang mở)
+  async function handleChangeStatus(rec: AttendanceRecord, status: AttendanceRecord['status']) {
+    try {
+      const res = await manualRecordAttendance(rec.sessionId, rec.studentCode, status)
+      const updated = res.record
+      if (!updated) {
+        setErrorMsg('Sinh viên không còn thuộc lớp này')
+        setTimeout(() => setErrorMsg(null), 5000)
+        return
+      }
+      setRecords((prev) => prev.map((r) => (r.id === updated.id ? updated : r)))
+      setSuccessMsg(`Đã đổi ${rec.studentCode} thành ${status === 'LATE' ? 'Đi muộn' : 'Có mặt'}`)
+      setTimeout(() => setSuccessMsg(null), 3000)
+    } catch (err) {
+      setErrorMsg(isApiError(err) ? err.message : 'Không thể sửa trạng thái điểm danh')
+      setTimeout(() => setErrorMsg(null), 5000)
+    }
+  }
+
+  async function handleUndoRecord(rec: AttendanceRecord, fullName: string) {
+    const cameraNote = cameraActive ? ' Camera đang bật nên sinh viên có thể được nhận diện lại.' : ''
+    if (!window.confirm(`Hủy điểm danh của ${rec.studentCode} - ${fullName}?${cameraNote}`)) return
+    try {
+      await deleteAttendanceRecord(rec.sessionId, rec.studentId)
+      setRecords((prev) => prev.filter((r) => r.id !== rec.id))
+      setSuccessMsg(`Đã hủy điểm danh của ${rec.studentCode} - ${fullName}`)
+      setTimeout(() => setSuccessMsg(null), 3000)
+    } catch (err) {
+      setErrorMsg(isApiError(err) ? err.message : 'Không thể hủy điểm danh')
+      setTimeout(() => setErrorMsg(null), 5000)
     }
   }
 
@@ -432,7 +531,7 @@ export default function AttendanceDashboard() {
       setCurrentSession(created)
       setCameraActive(false)
       loadSessionsForClass(selectedClassId)
-      setSuccessMsg('Đã mở phiên điểm danh mới. Chọn Có mặt trong danh sách hoặc bật camera để nhận diện.')
+      setSuccessMsg('Đã mở phiên điểm danh mới. Bấm Điểm danh trong danh sách hoặc bật camera để nhận diện.')
       setTimeout(() => setSuccessMsg(null), 3000)
     } catch (err) {
       setErrorMsg(isApiError(err) ? err.message : 'Không thể tạo phiên mới')
@@ -487,8 +586,7 @@ export default function AttendanceDashboard() {
       await enrollStudent(selectedClassId, studentIdToEnroll)
       setShowAddMemberModal(false)
       setStudentIdToEnroll(null)
-      const res = await getClassMembers(selectedClassId)
-      setClassMembers(res.items)
+      setClassMembers(await getAllClassMembers(selectedClassId))
       setSuccessMsg('Đã thêm sinh viên vào lớp thành công!')
       setTimeout(() => setSuccessMsg(null), 3000)
     } catch (err) {
@@ -551,19 +649,19 @@ export default function AttendanceDashboard() {
                 />
                 <canvas ref={canvasRef} style={{ display: 'none' }} />
 
-                {/* Bounding box AI nhận diện khuôn mặt */}
-                <div className={`ai-face-box ${activeFaceTag ? 'active' : ''}`}>
+                {/* Khung hướng dẫn đặt mặt (cố định, không phải vị trí AI phát hiện) */}
+                <div className={`ai-face-box ${activeFaceTag && !activeFaceTag.warning ? 'active' : ''}`}>
                   <div className="corner-top-left"></div>
                   <div className="corner-top-right"></div>
                   <div className="corner-bottom-left"></div>
                   <div className="corner-bottom-right"></div>
                 </div>
 
-                {/* Nhãn sinh viên nhận diện dưới bounding box */}
+                {/* Nhãn kết quả nhận diện */}
                 <div className="ai-recognized-pill">
                   {activeFaceTag ? (
-                    activeFaceTag.studentCode === 'UNKNOWN' ? (
-                      <span style={{ color: '#fbbf24', fontWeight: 600 }}>Chưa nhận diện được</span>
+                    activeFaceTag.warning ? (
+                      <span style={{ color: '#fbbf24', fontWeight: 600 }}>{activeFaceTag.fullName}</span>
                     ) : (
                       <>
                         <span>{activeFaceTag.studentCode} - {activeFaceTag.fullName}</span>
@@ -573,7 +671,7 @@ export default function AttendanceDashboard() {
                       </>
                     )
                   ) : (
-                    <span style={{ color: '#94a3b8' }}>Đang quét khuôn mặt...</span>
+                    <span style={{ color: '#94a3b8' }}>Đưa khuôn mặt vào khung</span>
                   )}
                 </div>
               </>
@@ -629,7 +727,11 @@ export default function AttendanceDashboard() {
           {/* Overlay dưới cùng của Camera: FPS & Nút điều khiển */}
           <div className="camera-bottom-overlay">
             <span className="camera-fps-tag">
-              {cameraActive ? `FPS: ${fps}` : 'FPS: 0'}
+              {!cameraActive
+                ? 'Camera tắt'
+                : [fps !== null && `Camera: ${fps} FPS`, recognitionMs !== null && `Nhận diện: ${recognitionMs} ms`]
+                    .filter(Boolean)
+                    .join(' · ') || 'Đang đo...'}
             </span>
             <div className="camera-actions-group">
               <button
@@ -689,7 +791,7 @@ export default function AttendanceDashboard() {
                 >
                   {classes.map((c) => (
                     <option key={c.id} value={c.id}>
-                      {c.classCode}
+                      {c.classCode} — {c.name}
                     </option>
                   ))}
                 </select>
@@ -699,7 +801,7 @@ export default function AttendanceDashboard() {
             <div className="session-info-row">
               <span className="session-label">Môn học:</span>
               <div className="session-value-pill text-truncate" title={selectedClass?.name || 'Chưa chọn lớp'}>
-                {selectedClass?.name || 'Học sâu (Deep Learning)'}
+                {selectedClass?.name || 'Chưa chọn lớp'}
               </div>
             </div>
 
@@ -737,9 +839,9 @@ export default function AttendanceDashboard() {
                   ? `${new Date(currentSession.openedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })} - ${
                       currentSession.closedAt
                         ? new Date(currentSession.closedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
-                        : '18:30'
+                        : 'đang mở'
                     }`
-                  : '16:30 - 18:30'}
+                  : '-'}
               </div>
             </div>
           </div>
@@ -810,7 +912,7 @@ export default function AttendanceDashboard() {
                       <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="3">
                         <polyline points="20 6 9 17 4 12" />
                       </svg>
-                      Có mặt
+                      {item.status === 'LATE' ? 'Đi muộn' : 'Có mặt'}
                     </span>
                   </div>
                   <div className="recent-student-time">{item.time}</div>
@@ -942,8 +1044,8 @@ export default function AttendanceDashboard() {
 
           <p style={{ padding: '0 24px', color: '#64748b' }}>
             {currentSession?.closedAt === null
-              ? 'Bấm Có mặt tại dòng sinh viên để điểm danh thủ công. Bạn có thể bật camera khi cần nhận diện.'
-              : 'Phiên đã đóng hoặc chưa được mở. Hãy mở phiên để đánh dấu có mặt thủ công hoặc sử dụng camera.'}
+              ? `Bấm Điểm danh tại dòng sinh viên để điểm danh thủ công. Sau ${currentSession.lateAfterMinutes} phút từ lúc mở phiên sẽ tính là đi muộn; có thể sửa hoặc hủy nếu nhầm.`
+              : 'Phiên đã đóng hoặc chưa được mở. Hãy mở phiên để điểm danh, sửa hoặc hủy điểm danh.'}
           </p>
           <div className="table-responsive-container">
             <table className="realtime-attendance-table">
@@ -954,7 +1056,7 @@ export default function AttendanceDashboard() {
                   <th>Họ và tên</th>
                   <th style={{ width: '130px' }}>Trạng thái</th>
                   <th style={{ width: '120px' }}>Thời gian</th>
-                  <th style={{ width: '145px' }}>Điểm danh thủ công</th>
+                  <th style={{ width: '165px' }}>Thao tác</th>
                 </tr>
               </thead>
               <tbody>
@@ -972,7 +1074,9 @@ export default function AttendanceDashboard() {
                         <td>
                           <strong className="student-code-text">{student.studentCode}</strong>
                         </td>
-                        <td className="student-name-text">{student.fullName}</td>
+                        <td className="student-name-text">
+                          {student.fullName}
+                        </td>
                         <td>
                           {isPresent ? (
                             <span className="badge-present-pill">
@@ -987,16 +1091,36 @@ export default function AttendanceDashboard() {
                         </td>
                         <td className="time-cell">{timeDisplay}</td>
                         <td>
-                          {isPresent ? (
-                            <span className="empty-dash">-</span>
+                          {rec && currentSession?.closedAt === null ? (
+                            <div className="record-actions">
+                              <select
+                                className="record-status-select"
+                                aria-label={`Trạng thái của ${student.fullName}`}
+                                value={rec.status}
+                                onChange={(e) => handleChangeStatus(rec, e.target.value as AttendanceRecord['status'])}
+                              >
+                                <option value="PRESENT">Có mặt</option>
+                                <option value="LATE">Đi muộn</option>
+                              </select>
+                              <button
+                                type="button"
+                                className="btn-undo-record"
+                                aria-label={`Hủy điểm danh của ${student.fullName}`}
+                                onClick={() => handleUndoRecord(rec, student.fullName)}
+                              >
+                                Hủy
+                              </button>
+                            </div>
+                          ) : rec ? (
+                            <span className="empty-dash" title="Mở lại phiên để sửa hoặc hủy">-</span>
                           ) : (
                             <button
                               className="btn-mark-manual-pill"
                               onClick={() => handleManualMark(student.studentCode)}
                               disabled={!currentSession || currentSession.closedAt !== null}
-                              title={currentSession?.closedAt === null ? 'Đánh dấu có mặt bằng thao tác' : 'Mở phiên điểm danh để đánh dấu có mặt'}
+                              title={currentSession?.closedAt === null ? 'Điểm danh thủ công' : 'Mở phiên để điểm danh'}
                             >
-                              ✓ Có mặt
+                              ✓ Điểm danh
                             </button>
                           )}
                         </td>
@@ -1027,30 +1151,7 @@ export default function AttendanceDashboard() {
           </div>
 
           <div className="quick-actions-list">
-            {/* 1. Đăng ký khuôn mặt mới (Chỉ dành cho ADMIN) */}
-            {user?.role === 'ADMIN' && (
-              <button
-                className="quick-action-btn"
-                onClick={() => {
-                  if (classMembers.length > 0) {
-                    setStudentToRegister(classMembers[0])
-                  }
-                  setShowStudentPickerModal(true)
-                }}
-              >
-                <div className="action-btn-icon">
-                  <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-                    <path d="M16 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2" />
-                    <circle cx="8.5" cy="7" r="4" />
-                    <line x1="20" y1="8" x2="20" y2="14" />
-                    <line x1="23" y1="11" x2="17" y2="11" />
-                  </svg>
-                </div>
-                <span className="action-btn-text">Đăng ký khuôn mặt mới</span>
-              </button>
-            )}
-
-            {/* 2. Thêm sinh viên vào lớp */}
+            {/* 1. Thêm sinh viên vào lớp */}
             <button
               className="quick-action-btn"
               onClick={() => setShowAddMemberModal(true)}
@@ -1066,7 +1167,7 @@ export default function AttendanceDashboard() {
               <span className="action-btn-text">Thêm sinh viên vào lớp</span>
             </button>
 
-            {/* 3. Xuất kết quả Excel */}
+            {/* 2. Xuất kết quả Excel */}
             <button className="quick-action-btn" onClick={handleExportExcel}>
               <div className="action-btn-icon">
                 <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
@@ -1078,7 +1179,7 @@ export default function AttendanceDashboard() {
               <span className="action-btn-text">Xuất kết quả Excel</span>
             </button>
 
-            {/* 4. Xem báo cáo buổi học */}
+            {/* 3. Xem báo cáo buổi học */}
             <button className="quick-action-btn" onClick={() => setShowReportModal(true)}>
               <div className="action-btn-icon">
                 <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
@@ -1097,76 +1198,13 @@ export default function AttendanceDashboard() {
           MODALS & POPUPS
           ============================================================ */}
 
-      {/* Modal 1: Chọn sinh viên để Đăng ký khuôn mặt */}
-      {showStudentPickerModal && (
-        <div className="modal-backdrop" onClick={() => setShowStudentPickerModal(false)}>
-          <div className="modal-dialog" onClick={(e) => e.stopPropagation()}>
-            <div className="modal-header">
-              <h3>Đăng ký khuôn mặt mới</h3>
-              <button className="modal-close-btn" onClick={() => setShowStudentPickerModal(false)}>
-                ✕
-              </button>
-            </div>
-            <div className="modal-body">
-              <label>
-                <strong>Chọn sinh viên cần thu thập ảnh khuôn mặt:</strong>
-              </label>
-              <select
-                className="full-width-select"
-                value={studentToRegister?.id ?? ''}
-                onChange={(e) => {
-                  const s = (classMembers).find(
-                    (item) => item.id === Number(e.target.value),
-                  )
-                  if (s) setStudentToRegister(s)
-                }}
-              >
-                {(classMembers).map((s) => (
-                  <option key={s.id} value={s.id}>
-                    {s.studentCode} — {s.fullName}
-                  </option>
-                ))}
-              </select>
-            </div>
-            <div className="modal-footer">
-              <button className="btn-secondary" onClick={() => setShowStudentPickerModal(false)}>
-                Hủy
-              </button>
-              <button
-                className="btn-primary"
-                onClick={() => {
-                  setShowStudentPickerModal(false)
-                  setShowFaceRegModal(true)
-                }}
-                disabled={!studentToRegister}
-              >
-                Tiếp tục quét camera 20 ảnh
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* Modal 2: Quét Camera 20 ảnh khuôn mặt thật */}
-      {showFaceRegModal && studentToRegister && (
-        <FaceRegistrationModal
-          student={studentToRegister}
-          onClose={() => setShowFaceRegModal(false)}
-          onSuccess={() => {
-            setShowFaceRegModal(false)
-            setSuccessMsg(`Đã đăng ký khuôn mặt cho ${studentToRegister.fullName} thành công!`)
-            setTimeout(() => setSuccessMsg(null), 3000)
-          }}
-        />
-      )}
-
-      {/* Modal 3: Thêm sinh viên vào lớp */}
+      {/* Modal 1: Thêm sinh viên vào lớp */}
       {showAddMemberModal && (
         <div className="modal-backdrop" onClick={() => setShowAddMemberModal(false)}>
           <div className="modal-dialog" onClick={(e) => e.stopPropagation()}>
             <form onSubmit={handleQuickEnroll}>
               <div className="modal-header">
-                <h3>Thêm sinh viên vào lớp {selectedClass?.classCode}</h3>
+                <h3>Thêm sinh viên vào lớp {selectedClass?.classCode} — {selectedClass?.name}</h3>
                 <button
                   type="button"
                   className="modal-close-btn"
@@ -1212,12 +1250,12 @@ export default function AttendanceDashboard() {
         </div>
       )}
 
-      {/* Modal 4: Xem báo cáo buổi học */}
+      {/* Modal 2: Xem báo cáo buổi học */}
       {showReportModal && (
         <div className="modal-backdrop" onClick={() => setShowReportModal(false)}>
           <div className="modal-dialog" onClick={(e) => e.stopPropagation()}>
             <div className="modal-header">
-              <h3>Báo cáo buổi học: {currentSession ? currentSession.title : 'Buổi 06'}</h3>
+              <h3>Báo cáo buổi học: {currentSession ? currentSession.title : 'Chưa có buổi học'}</h3>
               <button className="modal-close-btn" onClick={() => setShowReportModal(false)}>
                 ✕
               </button>
@@ -1230,13 +1268,13 @@ export default function AttendanceDashboard() {
                 <strong>Tổng số sinh viên:</strong> {displayTotalStudents} sinh viên
               </p>
               <p>
-                <strong>Số sinh viên có mặt:</strong>{' '}
+                <strong>Số sinh viên đã điểm danh:</strong>{' '}
                 <span style={{ color: '#10b981', fontWeight: 'bold' }}>
                   {records.length} sinh viên ({attendanceRate}%)
                 </span>
               </p>
               <p>
-                <strong>Số sinh viên vắng mặt:</strong>{' '}
+                <strong>{currentSession?.closedAt ? 'Số sinh viên vắng mặt:' : 'Số sinh viên chưa điểm danh:'}</strong>{' '}
                 <span style={{ color: '#ef4444', fontWeight: 'bold' }}>
                   {absentStudents} sinh viên
                 </span>
@@ -1260,13 +1298,13 @@ export default function AttendanceDashboard() {
         </div>
       )}
 
-      {/* Modal 5: Mở phiên điểm danh mới */}
+      {/* Modal 3: Mở phiên điểm danh mới */}
       {showNewSessionModal && (
         <div className="modal-backdrop" onClick={() => setShowNewSessionModal(false)}>
           <div className="modal-dialog" onClick={(e) => e.stopPropagation()}>
             <form onSubmit={handleCreateNewSession}>
               <div className="modal-header">
-                <h3>Mở phiên điểm danh mới cho lớp {selectedClass?.classCode}</h3>
+                <h3>Mở phiên điểm danh mới cho lớp {selectedClass?.classCode} — {selectedClass?.name}</h3>
                 <button
                   type="button"
                   className="modal-close-btn"

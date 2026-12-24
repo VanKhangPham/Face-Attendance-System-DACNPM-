@@ -42,13 +42,40 @@ export function clearToken(): void {
   sessionStorage.removeItem(TOKEN_KEY)
 }
 
+/** Phát ra khi backend trả 401 cho token đang dùng; AuthContext sẽ đưa về trang đăng nhập. */
+export const AUTH_EXPIRED_EVENT = 'fa-auth-expired'
+
+function handleUnauthorized(status: number, usedToken: string | null): void {
+  // Bỏ qua phản hồi muộn của token cũ sau khi đã đăng xuất hoặc đăng nhập lại.
+  if (status !== 401 || !usedToken || usedToken !== loadToken()) return
+  clearToken()
+  window.dispatchEvent(new Event(AUTH_EXPIRED_EVENT))
+}
+
 // ── HTTP helpers ───────────────────────────────────────────────────────────
+
+/** Lấy nội dung dễ đọc từ lỗi JSON của Spring Boot ({message, error}) hoặc FastAPI ({detail}). */
+function readableError(text: string, fallback: string): string {
+  let body: unknown
+  try {
+    body = JSON.parse(text)
+  } catch {
+    return text.trim() || fallback
+  }
+  if (typeof body !== 'object' || body === null) return fallback
+  const { message, detail, error } = body as Record<string, unknown>
+  for (const value of [message, detail, error]) {
+    // Backend có thể bọc nguyên lỗi JSON của AI Service bên trong "message".
+    if (typeof value === 'string' && value.trim()) return readableError(value, fallback)
+  }
+  return fallback
+}
 
 async function parseError(res: Response): Promise<ApiError> {
   let message = `HTTP ${res.status}`
   try {
     const text = await res.text()
-    if (text) message = text
+    message = readableError(text, message)
   } catch {
     // giữ message mặc định
   }
@@ -74,6 +101,7 @@ async function request<T>(
     body: body !== undefined ? JSON.stringify(body) : undefined,
   })
 
+  handleUnauthorized(res.status, token)
   if (!res.ok) throw await parseError(res)
   // 204 No Content → không có body
   if (res.status === 204) return undefined as T
@@ -114,6 +142,15 @@ export async function login(username: string, password: string): Promise<LoginRe
   return res.json()
 }
 
+/** Đổi token còn hạn lấy token mới để phiên làm việc không bị ngắt sau 15 phút. */
+export async function refreshToken(): Promise<void> {
+  const current = loadToken()
+  if (!current) return
+  const res = await post<LoginResponse>('/api/auth/refresh')
+  // Không ghi đè nếu người dùng đã đăng xuất hoặc đổi tài khoản trong lúc chờ.
+  if (loadToken() === current) saveToken(res.access_token)
+}
+
 export function getMe(): Promise<UserProfile> {
   return get<UserProfile>('/api/auth/me')
 }
@@ -133,6 +170,41 @@ export function getTeachers(): Promise<TeacherAccount[]> {
 
 export function createTeacher(username: string, password: string): Promise<TeacherAccount> {
   return post('/api/admin/teachers', { username, password })
+}
+
+export interface SystemSettings {
+  defaultLateMinutes: number
+  confirmFrames: number
+}
+
+export function getSettings(): Promise<SystemSettings> {
+  return get('/api/admin/settings')
+}
+
+export function saveSettings(settings: SystemSettings): Promise<SystemSettings> {
+  return request('PUT', '/api/admin/settings', settings)
+}
+
+export function getAiStatus(): Promise<{ online: boolean; threshold: number | null }> {
+  return get('/api/admin/ai-status')
+}
+
+export interface AuditEntry {
+  id: number
+  createdAt: string
+  username: string
+  action: string
+  detail: string
+}
+
+export function getAuditLogs(
+  page: number,
+  size: number,
+  filters: { username: string; action: string; from: string; to: string },
+): Promise<PageResponse<AuditEntry>> {
+  const params = new URLSearchParams({ page: String(page), size: String(size) })
+  for (const [key, value] of Object.entries(filters)) if (value) params.set(key, value)
+  return get(`/api/admin/audit-logs?${params}`)
 }
 
 // ── Health (dùng kiểm tra kết nối) ────────────────────────────────────────
@@ -178,6 +250,27 @@ export function updateClass(id: number, name: string): Promise<SchoolClass> {
   return request<SchoolClass>('PUT', `/api/classes/${id}`, { name })
 }
 
+export function deleteClass(id: number): Promise<void> {
+  return request<void>('DELETE', `/api/classes/${id}`)
+}
+
+export interface ClassTeacher {
+  id: number
+  username: string
+}
+
+export function getClassTeachers(classId: number): Promise<ClassTeacher[]> {
+  return get(`/api/classes/${classId}/teachers`)
+}
+
+export function assignTeacher(classId: number, teacherId: number): Promise<void> {
+  return request<void>('PUT', `/api/classes/${classId}/teachers/${teacherId}`)
+}
+
+export function unassignTeacher(classId: number, teacherId: number): Promise<void> {
+  return request<void>('DELETE', `/api/classes/${classId}/teachers/${teacherId}`)
+}
+
 export function getStudents(page = 0, size = 50): Promise<PageResponse<Student>> {
   return get(`/api/students?page=${page}&size=${size}`)
 }
@@ -194,12 +287,37 @@ export function deleteStudent(id: number): Promise<void> {
   return request<void>('DELETE', `/api/students/${id}`)
 }
 
+export function deleteStudentFace(id: number): Promise<void> {
+  return request<void>('DELETE', `/api/students/${id}/face`)
+}
+
 export function getRegisteredFaces(): Promise<string[]> {
   return get<string[]>('/api/students/registered-faces')
 }
 
 export function getClassMembers(classId: number, page = 0, size = 100): Promise<PageResponse<Student>> {
   return get(`/api/classes/${classId}/students?page=${page}&size=${size}`)
+}
+
+async function fetchAllPages<T>(load: (page: number) => Promise<PageResponse<T>>): Promise<T[]> {
+  const all: T[] = []
+  for (let page = 0; ; page++) {
+    const res = await load(page)
+    all.push(...res.items)
+    if (res.items.length === 0 || all.length >= res.totalElements) return all
+  }
+}
+
+export function getAllClasses(): Promise<SchoolClass[]> {
+  return fetchAllPages((page) => getClasses(page, 100))
+}
+
+export function getAllClassMembers(classId: number): Promise<Student[]> {
+  return fetchAllPages((page) => getClassMembers(classId, page))
+}
+
+export function getAllSessionRecords(sessionId: number): Promise<AttendanceRecord[]> {
+  return fetchAllPages((page) => getSessionRecords(sessionId, page))
 }
 
 export function enrollStudent(classId: number, studentId: number): Promise<void> {
@@ -228,6 +346,7 @@ export function registerStudentFace(
   studentId: number,
   consent: boolean,
   images: FaceRegistrationImage[],
+  source: 'camera' | 'upload' = 'camera',
 ): Promise<FaceRegistrationResult> {
   const normalizedImages = images.map((img) => ({
     content_type: img.content_type || img.contentType || 'image/jpeg',
@@ -235,7 +354,7 @@ export function registerStudentFace(
     contentType: img.contentType || img.content_type || 'image/jpeg',
     dataBase64: img.dataBase64 || img.data_base64 || '',
   }))
-  return post(`/api/students/${studentId}/register-face`, { consent, images: normalizedImages })
+  return post(`/api/students/${studentId}/register-face`, { consent, images: normalizedImages, source })
 }
 
 // ── Attendance Sessions & Records ──────────────────────────────────────────
@@ -262,6 +381,7 @@ export interface AttendanceRecord {
 export interface RecognitionOutcome {
   status:
     | 'recorded'
+    | 'confirming'
     | 'already_recorded'
     | 'student_not_found'
     | 'student_not_in_class'
@@ -274,6 +394,8 @@ export interface RecognitionOutcome {
   record: AttendanceRecord | null
   cosine: number | null
   demo: boolean
+  confirmedFrames: number | null
+  requiredFrames: number | null
 }
 
 export function getSessions(classId?: number, page = 0, size = 50): Promise<PageResponse<AttendanceSession>> {
@@ -285,7 +407,8 @@ export function getAttendanceSession(id: number): Promise<AttendanceSession> {
   return get(`/api/attendance-sessions/${id}`)
 }
 
-export function createSession(classId: number, title: string, lateAfterMinutes = 15): Promise<AttendanceSession> {
+/** Bỏ trống lateAfterMinutes để dùng giá trị trong Cài đặt chung. */
+export function createSession(classId: number, title: string, lateAfterMinutes?: number): Promise<AttendanceSession> {
   return post('/api/attendance-sessions', { classId, title, lateAfterMinutes })
 }
 
@@ -301,11 +424,16 @@ export function getSessionRecords(sessionId: number, page = 0, size = 100): Prom
   return get(`/api/attendance-sessions/${sessionId}/records?page=${page}&size=${size}`)
 }
 
-export async function recognizeImage(sessionId: number, imageBlob: Blob): Promise<RecognitionOutcome> {
+export async function recognizeImage(
+  sessionId: number,
+  imageBlob: Blob,
+  cameraId?: string,
+): Promise<RecognitionOutcome> {
   const token = loadToken()
   const headers: Record<string, string> = {
     'Content-Type': 'image/jpeg',
   }
+  if (cameraId) headers['X-Camera-Id'] = cameraId
   if (token) headers['Authorization'] = `Bearer ${token}`
 
   const res = await fetch(`/api/attendance-sessions/${sessionId}/recognize`, {
@@ -314,6 +442,7 @@ export async function recognizeImage(sessionId: number, imageBlob: Blob): Promis
     body: imageBlob,
   })
 
+  handleUnauthorized(res.status, token)
   if (!res.ok) throw await parseError(res)
   return res.json()
 }
@@ -321,9 +450,14 @@ export async function recognizeImage(sessionId: number, imageBlob: Blob): Promis
 export function manualRecordAttendance(
   sessionId: number,
   studentCode: string,
-  status = 'PRESENT',
+  /** Bỏ trống để backend tự tính có mặt / đi muộn theo giờ mở phiên. */
+  status?: AttendanceRecord['status'],
 ): Promise<RecognitionOutcome> {
   return post(`/api/attendance-sessions/${sessionId}/manual-record`, { studentCode, status })
+}
+
+export function deleteAttendanceRecord(sessionId: number, studentId: number): Promise<void> {
+  return request('DELETE', `/api/attendance-sessions/${sessionId}/records/${studentId}`)
 }
 
 // ── Reports API ───────────────────────────────────────────────────────────
@@ -332,6 +466,7 @@ export interface SessionBarData {
   sessionId: number
   title: string
   classCode: string
+  className: string
   date: string
   closedAt: string | null
   closed: boolean
@@ -345,14 +480,27 @@ export interface SessionBarData {
 
 export interface ReportRecordData {
   id: number
+  sessionId: number
   studentCode: string
   fullName: string
   classCode: string
+  className: string
   sessionTitle: string
   recordedAt: string
   status: 'PRESENT' | 'LATE'
   cosine: number
   method: string
+}
+
+/** Sinh viên không có bản ghi điểm danh trong một phiên đã đóng. */
+export interface AbsenceData {
+  sessionId: number
+  studentId: number
+  studentCode: string
+  fullName: string
+  classCode: string
+  className: string
+  sessionTitle: string
 }
 
 export interface AttendanceReportData {
@@ -369,6 +517,7 @@ export interface AttendanceReportData {
   pendingRate: number
   sessionBars: SessionBarData[]
   records: ReportRecordData[]
+  absences: AbsenceData[]
 }
 
 export function getAttendanceReport(

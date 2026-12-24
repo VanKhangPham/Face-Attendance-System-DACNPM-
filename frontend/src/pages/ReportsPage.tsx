@@ -22,6 +22,13 @@ import {
 } from '../api'
 import { exportAttendanceToCsv, type ExportRow } from '../exportUtils'
 
+/** yyyy-mm-dd theo giờ máy người dùng (toISOString dùng UTC nên lệch ngày trước 7h sáng ở VN). */
+function toLocalDateInput(d: Date): string {
+  const month = String(d.getMonth() + 1).padStart(2, '0')
+  const day = String(d.getDate()).padStart(2, '0')
+  return `${d.getFullYear()}-${month}-${day}`
+}
+
 export default function ReportsPage() {
   const [classes, setClasses] = useState<SchoolClass[]>([])
   const [selectedClassId, setSelectedClassId] = useState<number | null>(null)
@@ -30,10 +37,10 @@ export default function ReportsPage() {
   const [fromDate, setFromDate] = useState(() => {
     const d = new Date()
     d.setDate(d.getDate() - 30)
-    return d.toISOString().split('T')[0]
+    return toLocalDateInput(d)
   })
   const [toDate, setToDate] = useState(() => {
-    return new Date().toISOString().split('T')[0]
+    return toLocalDateInput(new Date())
   })
 
   const [report, setReport] = useState<AttendanceReportData | null>(null)
@@ -68,9 +75,19 @@ export default function ReportsPage() {
     }
   }
 
+  // Theo từng buổi: người đã điểm danh trước, rồi tới người vắng (chỉ phiên đã đóng).
+  const detailRows = (report?.sessionBars ?? []).flatMap((b) => [
+    ...report!.records
+      .filter((r) => r.sessionId === b.sessionId)
+      .map((r) => ({ key: `r${r.id}`, ...r, recordedAt: r.recordedAt as string | null, status: r.status as 'PRESENT' | 'LATE' | 'ABSENT' })),
+    ...report!.absences
+      .filter((a) => a.sessionId === b.sessionId)
+      .map((a) => ({ key: `a${a.sessionId}-${a.studentId}`, ...a, recordedAt: null, status: 'ABSENT' as const, cosine: 0, method: '-' })),
+  ])
+
   function handleExportExcel() {
-    if (!report || report.records.length === 0) {
-      alert('Chưa có bản ghi điểm danh nào trong khoảng thời gian đã chọn để xuất file!')
+    if (detailRows.length === 0) {
+      alert('Chưa có dữ liệu điểm danh nào trong khoảng thời gian đã chọn để xuất file!')
       return
     }
 
@@ -78,18 +95,21 @@ export default function ReportsPage() {
     const className = curClass ? `${curClass.classCode} - ${curClass.name}` : 'Tất cả các lớp'
     const title = `Báo cáo chuyên cần (${fromDate} đến ${toDate})`
 
-    const rows: ExportRow[] = report.records.map((r, idx) => ({
+    const rows: ExportRow[] = detailRows.map((r, idx) => ({
       index: idx + 1,
       studentCode: r.studentCode,
       fullName: r.fullName,
-      status: r.status === 'PRESENT' ? 'Có mặt' : 'Đi muộn',
-      recordedAt: new Date(r.recordedAt).toLocaleString('vi-VN'),
+      classCode: r.classCode,
+      className: r.className,
+      sessionTitle: r.sessionTitle,
+      status: r.status === 'PRESENT' ? 'Có mặt' : r.status === 'LATE' ? 'Đi muộn' : 'Vắng mặt',
+      recordedAt: r.recordedAt ? new Date(r.recordedAt).toLocaleString('vi-VN') : '-',
       cosine: r.cosine ? r.cosine.toFixed(3) : '-',
       method: r.method || 'Nhận diện khuôn mặt',
     }))
 
     exportAttendanceToCsv(title, className, rows)
-    setSuccessMsg(`Đã xuất báo cáo Excel cho ${rows.length} lượt điểm danh thành công!`)
+    setSuccessMsg(`Đã xuất báo cáo Excel thành công (${rows.length} dòng, gồm cả sinh viên vắng)!`)
     setTimeout(() => setSuccessMsg(null), 3000)
   }
 
@@ -148,7 +168,7 @@ export default function ReportsPage() {
               <option value="">Tất cả các lớp</option>
               {classes.map((c) => (
                 <option key={c.id} value={c.id}>
-                  {c.classCode}
+                  {c.classCode} — {c.name}
                 </option>
               ))}
             </select>
@@ -257,7 +277,7 @@ export default function ReportsPage() {
                   <div
                     key={b.sessionId}
                     className="bar-column-item"
-                    title={`${b.title} (${b.classCode} - ${b.closed ? 'Đã đóng' : 'Đang mở'}): ${b.presentCount} có mặt, ${b.lateCount} đi muộn, ${b.closed ? `${b.absentCount} vắng mặt` : `${b.pendingCount} chưa điểm danh`} / ${b.totalStudents} sinh viên`}
+                    title={`${b.title} (${b.classCode} - ${b.className} - ${b.closed ? 'Đã đóng' : 'Đang mở'}): ${b.presentCount} có mặt, ${b.lateCount} đi muộn, ${b.closed ? `${b.absentCount} vắng mặt` : `${b.pendingCount} chưa điểm danh`} / ${b.totalStudents} sinh viên`}
                   >
                     <span className="bar-top-rate">{b.rate}%</span>
                     <div className="bar-track">
@@ -346,11 +366,11 @@ export default function ReportsPage() {
       </div>
 
       {/* 4. Bảng danh sách chi tiết bản ghi điểm danh (Dữ liệu thật từ Database) */}
-      {report && report.records.length > 0 && (
+      {report && detailRows.length > 0 && (
         <div className="standard-table-card" style={{ marginTop: '20px' }}>
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '14px' }}>
             <h3 className="chart-title" style={{ margin: 0 }}>
-              Chi tiết các lượt điểm danh ghi nhận ({report.records.length} lượt)
+              Chi tiết điểm danh ({report.records.length} lượt ghi nhận, {report.absences.length} lượt vắng)
             </h3>
             <span style={{ fontSize: '12px', color: '#64748b' }}>
               Dữ liệu đồng bộ trực tiếp từ Database
@@ -362,7 +382,7 @@ export default function ReportsPage() {
                 <th style={{ width: '45px' }}>#</th>
                 <th style={{ width: '120px' }}>Mã SV</th>
                 <th>Họ và tên</th>
-                <th style={{ width: '110px' }}>Lớp</th>
+                <th style={{ width: '160px' }}>Lớp / Môn học</th>
                 <th style={{ width: '140px' }}>Buổi học</th>
                 <th style={{ width: '160px' }}>Thời gian ghi nhận</th>
                 <th style={{ width: '110px' }}>Độ khớp</th>
@@ -371,8 +391,8 @@ export default function ReportsPage() {
               </tr>
             </thead>
             <tbody>
-              {report.records.map((r, idx) => (
-                <tr key={r.id || idx}>
+              {detailRows.map((r, idx) => (
+                <tr key={r.key}>
                   <td>{idx + 1}</td>
                   <td>
                     <strong className="code-badge-text">{r.studentCode}</strong>
@@ -380,17 +400,24 @@ export default function ReportsPage() {
                   <td className="bold-name-cell">{r.fullName}</td>
                   <td>
                     <span className="class-pill-tag">{r.classCode}</span>
+                    <div style={{ fontSize: '12px', color: '#64748b' }}>{r.className}</div>
                   </td>
                   <td>{r.sessionTitle}</td>
                   <td>
-                    {new Date(r.recordedAt).toLocaleTimeString('vi-VN', {
-                      hour: '2-digit',
-                      minute: '2-digit',
-                      second: '2-digit',
-                    })}{' '}
-                    <span style={{ color: '#94a3b8', fontSize: '11px' }}>
-                      ({new Date(r.recordedAt).toLocaleDateString('vi-VN')})
-                    </span>
+                    {r.recordedAt ? (
+                      <>
+                        {new Date(r.recordedAt).toLocaleTimeString('vi-VN', {
+                          hour: '2-digit',
+                          minute: '2-digit',
+                          second: '2-digit',
+                        })}{' '}
+                        <span style={{ color: '#94a3b8', fontSize: '11px' }}>
+                          ({new Date(r.recordedAt).toLocaleDateString('vi-VN')})
+                        </span>
+                      </>
+                    ) : (
+                      '-'
+                    )}
                   </td>
                   <td>
                     <span style={{ fontFamily: 'monospace', fontWeight: 600 }}>
@@ -403,6 +430,8 @@ export default function ReportsPage() {
                   <td>
                     {r.status === 'PRESENT' ? (
                       <span className="status-badge-green">Có mặt</span>
+                    ) : r.status === 'ABSENT' ? (
+                      <span className="status-badge-red">Vắng mặt</span>
                     ) : (
                       <span className="status-badge-orange" style={{ background: '#fef3c7', color: '#b45309', padding: '3px 8px', borderRadius: '12px', fontSize: '12px', fontWeight: 600 }}>
                         Đi muộn

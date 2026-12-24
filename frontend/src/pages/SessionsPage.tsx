@@ -25,6 +25,8 @@ interface Props {
 
 export default function SessionsPage({ onNavigateAttendance }: Props) {
   const { user } = useAuth()
+  // Quản trị viên chỉ theo dõi danh sách; mở phiên và điểm danh là việc của giảng viên.
+  const isTeacher = user?.role === 'TEACHER'
   function selectSession(session: AttendanceSession) {
     saveAttendanceSelection(user!.username, { classId: session.classId, sessionId: session.id })
     onNavigateAttendance()
@@ -89,6 +91,7 @@ export default function SessionsPage({ onNavigateAttendance }: Props) {
     .map((session) => ({
       ...session,
       classCode: classes.find((c) => c.id === session.classId)?.classCode || '',
+      className: classes.find((c) => c.id === session.classId)?.name || '',
       status: session.closedAt !== null ? 'COMPLETED' : 'ONGOING',
       timeStr: `${new Date(session.openedAt).toLocaleDateString('vi-VN')} ${new Date(session.openedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`,
     }))
@@ -142,13 +145,15 @@ export default function SessionsPage({ onNavigateAttendance }: Props) {
           </div>
         </div>
 
-        <button className="primary-action-btn" onClick={() => setShowCreateModal(true)}>
-          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5">
-            <line x1="12" y1="5" x2="12" y2="19" />
-            <line x1="5" y1="12" x2="19" y2="12" />
-          </svg>
-          <span>Tạo buổi học</span>
-        </button>
+        {isTeacher && (
+          <button className="primary-action-btn" onClick={() => setShowCreateModal(true)}>
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5">
+              <line x1="12" y1="5" x2="12" y2="19" />
+              <line x1="5" y1="12" x2="19" y2="12" />
+            </svg>
+            <span>Tạo buổi học</span>
+          </button>
+        )}
       </div>
 
       {/* 2. Bảng Danh sách buổi học */}
@@ -157,11 +162,11 @@ export default function SessionsPage({ onNavigateAttendance }: Props) {
           <thead>
             <tr>
               <th style={{ width: '45px' }}>#</th>
-              <th style={{ width: '120px' }}>Lớp học</th>
+              <th style={{ width: '180px' }}>Lớp / Môn học</th>
               <th style={{ width: '130px' }}>Buổi</th>
               <th>Thời gian</th>
               <th style={{ width: '150px' }}>Trạng thái</th>
-              <th style={{ width: '130px', textAlign: 'center' }}>Điểm danh</th>
+              {isTeacher && <th style={{ width: '130px', textAlign: 'center' }}>Điểm danh</th>}
             </tr>
           </thead>
           <tbody>
@@ -170,6 +175,7 @@ export default function SessionsPage({ onNavigateAttendance }: Props) {
                 <td>{startIndex + idx + 1}</td>
                 <td>
                   <strong className="code-badge-text">{session.classCode}</strong>
+                  <div style={{ fontSize: '12px', color: '#64748b' }}>{session.className}</div>
                 </td>
                 <td className="bold-name-cell">{session.title}</td>
                 <td>{session.timeStr}</td>
@@ -190,17 +196,19 @@ export default function SessionsPage({ onNavigateAttendance }: Props) {
                     <span className="status-badge-gray">Chưa diễn ra</span>
                   )}
                 </td>
-                <td style={{ textAlign: 'center' }}>
-                  {session.status === 'ONGOING' ? (
-                    <button className="btn-attendance-action" onClick={() => selectSession(session)}>
-                      Điểm danh
-                    </button>
-                  ) : (
-                    <button className="btn-view-action" onClick={() => selectSession(session)}>
-                      Xem
-                    </button>
-                  )}
-                </td>
+                {isTeacher && (
+                  <td style={{ textAlign: 'center' }}>
+                    {session.status === 'ONGOING' ? (
+                      <button className="btn-attendance-action" onClick={() => selectSession(session)}>
+                        Điểm danh
+                      </button>
+                    ) : (
+                      <button className="btn-view-action" onClick={() => selectSession(session)}>
+                        Xem
+                      </button>
+                    )}
+                  </td>
+                )}
               </tr>
             ))}
           </tbody>

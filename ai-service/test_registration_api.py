@@ -108,6 +108,65 @@ class RegistrationTests(unittest.TestCase):
             self.assertFalse((engine.registration_dir / 'TEST_ONLY').exists())
             self.assertEqual(engine.identities, [])
 
+    def test_upload_single_image_survives_gallery_reload(self):
+        with tempfile.TemporaryDirectory() as temp:
+            engine = self.engine(temp)
+            data = self.payload(source='upload')
+            data['images'] = data['images'][:1]
+            quality = SimpleNamespace(reasons=[], aligned=np.zeros((112, 112, 3), np.uint8))
+            with patch('api.assess_face', return_value=quality):
+                self.assertEqual(engine.register(RegistrationRequest.model_validate(data))['samples'], 1)
+            ids, templates = load_gallery(engine.registration_dir, 'test.onnx')
+            self.assertEqual(ids, ['TEST_ONLY'])
+            self.assertEqual(templates.shape, (1, 512))
+
+    def test_delete_removes_files_and_gallery_entry_only_for_that_student(self):
+        with tempfile.TemporaryDirectory() as temp:
+            engine = self.engine(temp)
+            quality = SimpleNamespace(reasons=[], aligned=np.zeros((112, 112, 3), np.uint8))
+            with patch('api.assess_face', return_value=quality):
+                for name in ('SV001', 'SV002'):
+                    data = self.payload()
+                    data['student_id'] = name
+                    engine.register(RegistrationRequest.model_validate(data))
+            self.assertEqual(engine.delete('SV001')['status'], 'deleted')
+            self.assertEqual(engine.identities, ['SV002'])
+            self.assertEqual(engine.templates.shape, (1, 512))
+            self.assertEqual([item.name for item in Path(temp).rglob('*') if item.is_dir()],
+                             ['registrations', 'SV002'])
+            self.assertEqual(engine.delete('SV001')['status'], 'not_registered')
+            engine.delete('SV002')
+            self.assertEqual(engine.templates.shape, (0, 512))
+            self.assertFalse(engine.lock.locked())
+
+    def test_upload_rejects_bad_or_mixed_images(self):
+        with tempfile.TemporaryDirectory() as temp:
+            engine = self.engine(temp)
+            data = self.payload(source='upload')
+            data['images'] = data['images'][:2]
+            payload = RegistrationRequest.model_validate(data)
+            good = SimpleNamespace(reasons=[], aligned=np.zeros((112, 112, 3), np.uint8))
+            bad = SimpleNamespace(reasons=['BLUR: hold still / focus'], aligned=None)
+            with patch('api.assess_face', side_effect=[good, bad]):
+                with self.assertRaises(HTTPException) as caught:
+                    engine.register(payload)
+            self.assertEqual(caught.exception.status_code, 422)
+            self.assertIn('Image 2: BLUR', caught.exception.detail)
+            people = iter(np.eye(512, dtype=np.float32)[:2])
+            engine.model.models['recognition'].get_feat = lambda image: next(people)
+            with patch('api.assess_face', return_value=good):
+                with self.assertRaises(HTTPException) as caught:
+                    engine.register(payload)
+            self.assertIn('different people', caught.exception.detail)
+            self.assertEqual(engine.identities, [])
+            self.assertFalse((engine.registration_dir / 'TEST_ONLY').exists())
+
+    def test_camera_still_requires_fifteen(self):
+        data = self.payload()
+        data['images'] = data['images'][:14]
+        with self.assertRaises(ValidationError):
+            RegistrationRequest.model_validate(data)
+
     def test_validation(self):
         for field, value in [('student_id', '../escape'), ('consent', False),
                              ('consent', 'true'), ('images', [])]:

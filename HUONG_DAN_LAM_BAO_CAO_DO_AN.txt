@@ -110,10 +110,10 @@ III. QUOTA THÔNG SỐ KỸ THUẬT THỰC NGHIỆM (TECHNICAL METRICS)
    - Điểm danh bù thủ công: Gán Cosine Score = 1.000.
 
 4. Hiệu năng hệ thống:
-   - Tốc độ khung hình hiển thị (FPS): 22 - 25 FPS.
-   - Thời gian xử lý nhận diện (Inference Latency): 150 - 220 ms / frame trên CPU thường.
-   - Tần suất quét định kỳ: 1.5 - 2.0 giây / lần quét tự động.
-   - Độ chính xác nhận diện trong điều kiện phòng học: > 95%.
+   - Tốc độ khung hình và thời gian nhận diện: ghi số đo thật, hiển thị ở góc khung camera khi điểm danh.
+   - Thời gian xử lý của mô hình: chạy ai-service/evaluate_pipeline.py rồi điền trung vị và p95.
+   - Tần suất quét định kỳ: khoảng 0.8 giây / lần; cần 3 khung liên tiếp cùng một sinh viên mới ghi điểm danh.
+   - Độ chính xác (FAR/FRR): [ĐIỀN SAU KHI ĐO bằng evaluate_pipeline.py trên lượt thử thật].
 
 
 IV. BỘ PROMPTS MẪU ĐỂ SINH NỘI DUNG TỪNG CHƯƠNG
@@ -178,7 +178,7 @@ Bao gồm:
    - TC03: Người lạ chưa đăng ký khuôn mặt (Kết quả: Báo khuôn mặt chưa đăng ký).
    - TC04: Sinh viên đứng trước camera nhiều lần trong cùng 1 buổi (Kết quả: Không ghi đè bản ghi, thông báo đã điểm danh trước đó).
    - TC05: Điểm danh bù thủ công bởi giảng viên (Kết quả: Ghi nhận trạng thái Có mặt với Cosine = 1.0).
-2. Bảng số liệu đo lường hiệu năng: Thời gian trích xuất đặc trưng (Inference time ~180ms), FPS camera (24 FPS), độ chính xác nhận diện (>95% điều kiện phòng học).
+2. Bảng số liệu đo lường hiệu năng: Thời gian trích xuất đặc trưng, FPS camera, FAR/FRR — chỉ dùng số tự đo bằng evaluate_pipeline.py, kèm số lượt thử và cấu hình máy.
 3. Đánh giá ưu điểm giao diện người dùng theo chuẩn SaaS: Dashboard trực quan, hiển thị tỷ lệ chuyên cần qua đồng hồ đo, hỗ trợ xuất file Excel tiếng Việt chuẩn UTF-8 BOM.
 --------------------------------------------------------------------------------
 
@@ -220,7 +220,7 @@ Trả lời:
 Câu 7: Điểm số Cosine Similarity có ý nghĩa gì và tại sao lại chọn ngưỡng 0.50?
 Trả lời:
 - Cosine đo góc giữa 2 vector đặc trưng trong không gian 512 chiều. Giá trị tiến gần về 1.0 nghĩa là 2 khuôn mặt càng giống nhau.
-- Qua thực nghiệm với mô hình ArcFace, ngưỡng 0.50 là điểm cân bằng tối ưu giữa FAR (False Acceptance Rate - nhận nhầm người lạ) và FRR (False Rejection Rate - từ chối nhầm người quen). Trên ngưỡng 0.50, độ tin cậy trùng khớp danh tính đạt trên 98%.
+- 0.50 là giá trị khởi điểm, chưa được hiệu chỉnh. Ngưỡng cao hơn làm giảm FAR (False Acceptance Rate - nhận nhầm người lạ) nhưng tăng FRR (False Rejection Rate - từ chối nhầm người quen). Ngưỡng cuối cùng cần chọn từ bảng FAR/FRR đo trên lượt thử thật. Cosine không phải là xác suất nhận diện đúng.
 
 Câu 8: Sự khác biệt về quyền hạn giữa Giảng viên và Quản trị viên trong hệ thống là gì?
 Trả lời:

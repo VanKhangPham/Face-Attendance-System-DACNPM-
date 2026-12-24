@@ -19,9 +19,11 @@ import {
   type ReactNode,
 } from 'react'
 import {
+  AUTH_EXPIRED_EVENT,
   clearToken,
   getMe,
   login,
+  refreshToken,
   saveToken,
   type UserProfile,
 } from './api'
@@ -29,15 +31,42 @@ import {
 interface AuthState {
   user: UserProfile | null
   isLoading: boolean
+  sessionExpired: boolean
   signIn: (username: string, password: string) => Promise<void>
   signOut: () => void
 }
+
+// Token sống 15 phút; làm mới mỗi 5 phút nên vẫn còn lượt thử lại nếu một lần bị lỗi mạng.
+const REFRESH_INTERVAL_MS = 5 * 60 * 1000
 
 const AuthContext = createContext<AuthState | null>(null)
 
 export function AuthProvider({ children }: { children: ReactNode }) {
   const [user, setUser] = useState<UserProfile | null>(null)
   const [isLoading, setIsLoading] = useState(true)
+
+  const [sessionExpired, setSessionExpired] = useState(false)
+
+  useEffect(() => {
+    function onExpired() {
+      setUser(null)
+      setSessionExpired(true)
+    }
+    window.addEventListener(AUTH_EXPIRED_EVENT, onExpired)
+    return () => window.removeEventListener(AUTH_EXPIRED_EVENT, onExpired)
+  }, [])
+
+  useEffect(() => {
+    if (!user) return
+    const renew = () => {
+      refreshToken().catch(() => {
+        // 401 đã được xử lý qua AUTH_EXPIRED_EVENT; lỗi mạng sẽ thử lại ở lượt sau.
+      })
+    }
+    renew()
+    const timer = setInterval(renew, REFRESH_INTERVAL_MS)
+    return () => clearInterval(timer)
+  }, [user])
 
   // Khi tải trang: thử dùng lại token cũ trong sessionStorage
   useEffect(() => {
@@ -54,16 +83,18 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     const resp = await login(username, password)
     saveToken(resp.access_token)
     const profile = await getMe()
+    setSessionExpired(false)
     setUser(profile)
   }, [])
 
   const signOut = useCallback(() => {
     clearToken()
+    setSessionExpired(false)
     setUser(null)
   }, [])
 
   return (
-    <AuthContext.Provider value={{ user, isLoading, signIn, signOut }}>
+    <AuthContext.Provider value={{ user, isLoading, sessionExpired, signIn, signOut }}>
       {children}
     </AuthContext.Provider>
   )

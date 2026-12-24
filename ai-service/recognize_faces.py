@@ -11,6 +11,9 @@ from register_face import ROOT, load_model, normalize_embedding, student_id
 from validation_log import ValidationLog
 
 
+MIN_SAMPLES = {'camera': 15, 'upload': 1}
+
+
 def load_gallery(directory, model_file):
     identities, templates = [], []
     if not directory.exists():
@@ -32,7 +35,7 @@ def load_gallery(directory, model_file):
         with np.load(folder / 'embeddings.npz', allow_pickle=False) as archive:
             vectors = archive['embeddings']
         if (vectors.ndim != 2 or vectors.shape[1] != 512
-                or not 15 <= len(vectors) <= 25
+                or not MIN_SAMPLES.get(metadata.get('source'), 15) <= len(vectors) <= 25
                 or metadata.get('samples') != len(vectors)
                 or not np.isfinite(vectors).all()
                 or not np.allclose(np.linalg.norm(vectors, axis=1), 1, atol=1e-4)):
